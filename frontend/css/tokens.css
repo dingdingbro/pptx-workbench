@@ -1,0 +1,34 @@
+/* Dynamic design tokens & theme CSS variables (synced live from theme1.xml or presets) */
+:root {
+  /* Workspace neutral surfaces */
+  --bg: #f4f3ef;
+  --surface: #ffffff;
+  --panel: #eceae4;
+  --ink: #18181b;
+  --text: #262626;
+  --muted: #64635f;
+  --faint: #9b9992;
+  --line: #d6d3cb;
+  --line-soft: #e6e3dc;
+
+  /* Dynamic slide theme colors (updated by js/core/theme.js) */
+  --theme-primary: #2563eb;
+  --theme-deep: #1d4ed8;
+  --theme-mid: #3b82f6;
+  --theme-soft: #93c5fd;
+  --theme-pale: #dbeafe;
+  --theme-tint: #eff6ff;
+  --theme-tint-line: #bfdbfe;
+
+  /* Semantic colors */
+  --good: #0f7a4a;
+  --good-bg: #eaf7f0;
+  --warn: #b45309;
+  --warn-bg: #fffbeb;
+  --bad: #d9262a;
+  --bad-bg: #fdf2f2;
+
+  /* Typography */
+  --font-ui: "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-slide: "SimHei", "Heiti SC", "Hiragino Sans GB", "PingFang SC", "Microsoft YaHei", sans-serif;
+}

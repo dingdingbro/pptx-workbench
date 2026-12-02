@@ -1,0 +1,61 @@
+/* LAYER 3: WPS-Style Docked Top Format Ribbon (zero canvas obstruction) */
+.wps-ribbon {
+  min-height: 40px;
+  padding: 5px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.wps-ribbon.is-active {
+  border-color: var(--theme-primary);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+}
+
+.rib-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 9px; border-radius: 4px;
+  background: var(--theme-tint); color: var(--theme-deep);
+  font-size: 11.5px; font-weight: 800; white-space: nowrap;
+}
+.rib-badge.is-idle { background: var(--panel); color: var(--muted); font-weight: 600; }
+.rib-sep { width: 1px; height: 18px; background: var(--line-soft); margin: 0 2px; }
+
+.rib-grp { display: inline-flex; align-items: center; gap: 3px; }
+.rib-btn {
+  height: 26px; min-width: 26px; padding: 0 7px; border-radius: 4px;
+  border: 1px solid transparent; background: #f8fafc; color: var(--ink);
+  font-size: 11.5px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .1s, border-color .1s;
+}
+.rib-btn:hover { border-color: var(--line); background: var(--panel); }
+.rib-btn.on { background: var(--theme-primary); border-color: var(--theme-primary); color: #fff; }
+.rib-btn.is-danger:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
+
+.rib-pt {
+  min-width: 42px; text-align: center;
+  font-size: 11.5px; font-weight: 700; color: var(--text);
+}
+.rib-dots { display: inline-flex; align-items: center; gap: 4px; padding: 0 3px; }
+.rib-dot {
+  width: 15px; height: 15px; border-radius: 50%;
+  border: 1.5px solid rgba(0,0,0,.18); cursor: pointer;
+  transition: transform .1s;
+}
+.rib-dot:hover { transform: scale(1.18); }
+.rib-pick {
+  width: 18px; height: 18px; border-radius: 4px;
+  border: 1px dashed var(--muted); overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; position: relative;
+}
+.rib-pick input[type="color"] {
+  position: absolute; inset: -4px; width: 26px; height: 26px; opacity: 0; cursor: pointer;
+}
+.rib-pick::after { content: "+"; font-size: 12px; font-weight: 800; color: var(--muted); pointer-events: none; }
+.rib-idle-txt { font-size: 11.5px; color: var(--muted); }

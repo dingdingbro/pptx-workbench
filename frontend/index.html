@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PPTX Workbench — 企业母版优先原生 PPTX 制作工作台</title>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/ribbon.css" />
+  <link rel="stylesheet" href="/static/css/stage.css" />
+  <link rel="stylesheet" href="/static/css/data-studio.css" />
+  <link rel="stylesheet" href="/static/css/photo-studio.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- LAYER 1: Global File Topbar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">PW</span>
+        <div class="brand-text">
+          <strong>PPTX Workbench</strong>
+          <small>Template-First Native PPTX Studio</small>
+        </div>
+      </div>
+
+      <div class="topbar-group">
+        <label class="top-ctl" title="切换企业 .pptx 母版">
+          <span class="top-ctl-lbl">母版</span>
+          <select id="selTemplate" class="sel top-sel-tpl"></select>
+        </label>
+
+        <div class="pop-wrap">
+          <button type="button" class="btn btn-sm" id="btnThemePop" title="切换主题色与视觉氛围">
+            <span class="theme-dot" id="themeSwatchDot"></span>
+            <span id="themePopLabel">模板主题</span>
+          </button>
+          <div class="popover" id="popTheme" hidden>
+            <div class="pop-title">主题色与氛围</div>
+            <div class="pop-sec">
+              <label class="pop-radio">
+                <input type="radio" name="themeMode" value="template" checked />
+                <span>自动提取母版 <code>theme1.xml</code></span>
+              </label>
+              <label class="pop-radio">
+                <input type="radio" name="themeMode" value="preset" />
+                <span>商务预设色板</span>
+              </label>
+              <div class="preset-grid" id="themePresetList"></div>
+              <label class="pop-radio">
+                <input type="radio" name="themeMode" value="custom" />
+                <span>自定义主色</span>
+                <input type="color" id="inpCustomPrimary" value="#2563EB" class="color-mini" />
+              </label>
+            </div>
+            <div class="pop-sec">
+              <div class="pop-sub">视觉氛围</div>
+              <div class="seg-row" id="moodSegRow">
+                <button type="button" class="pill-btn active" data-mood="warm_layered">温润浅底分层</button>
+                <button type="button" class="pill-btn" data-mood="charcoal_executive">炭黑深头精工</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <label class="top-ctl" title="正文全局中文字体（强制写入 a:latin / a:ea / a:cs 零回落）">
+          <span class="top-ctl-lbl">字体</span>
+          <select id="selFont" class="sel top-sel-font"></select>
+        </label>
+
+        <div class="pop-wrap">
+          <button type="button" class="btn btn-sm" id="btnTypoPop" title="全局行距、首行缩进与段后距">全局排版</button>
+          <div class="popover" id="popTypo" hidden>
+            <div class="pop-title">全局正文排版（大标题/目录/表格数字自动豁免缩进）</div>
+            <div class="pop-sec">
+              <div class="pop-sub">行距倍数</div>
+              <div class="seg-row" id="typoLsRow">
+                <button type="button" class="pill-btn" data-ls="1.0">1.0</button>
+                <button type="button" class="pill-btn" data-ls="1.15">1.15</button>
+                <button type="button" class="pill-btn active" data-ls="1.3">1.3</button>
+                <button type="button" class="pill-btn" data-ls="1.5">1.5</button>
+                <button type="button" class="pill-btn" data-ls="2.0">2.0</button>
+                <input type="number" id="inpTypoLs" class="mini-num" min="0.8" max="3.0" step="0.05" value="1.3" />
+              </div>
+            </div>
+            <div class="pop-sec">
+              <div class="pop-sub">正文首行缩进（字符）</div>
+              <div class="seg-row" id="typoIndRow">
+                <button type="button" class="pill-btn active" data-ind="0">无缩进</button>
+                <button type="button" class="pill-btn" data-ind="2">2 字符</button>
+                <input type="number" id="inpTypoInd" class="mini-num" min="0" max="6" step="0.5" value="0" />
+              </div>
+            </div>
+            <div class="pop-sec">
+              <div class="pop-sub">段后距（pt）</div>
+              <div class="seg-row">
+                <input type="range" id="rngTypoSa" min="0" max="18" step="1" value="3" style="flex:1" />
+                <span id="lblTypoSa" class="mono-tag">3pt</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <span class="sp"></span>
+
+      <div class="topbar-group">
+        <button type="button" class="btn btn-sm btn-icon" id="btnUndo" title="撤销 (Ctrl/Cmd+Z)" disabled>↶</button>
+        <button type="button" class="btn btn-sm btn-icon" id="btnRedo" title="重做 (Ctrl/Cmd+Shift+Z)" disabled>↷</button>
+
+        <div class="pop-wrap">
+          <button type="button" class="btn btn-sm draft-pill" id="btnDraftBox" title="管理多份本地草稿与一键顺延月份">
+            <span class="draft-dot"></span>
+            <span id="lblDraftStatus">我的草稿箱</span>
+          </button>
+          <div class="popover pop-wide" id="popDrafts" hidden>
+            <div class="pop-title-row">
+              <span>我的本地草稿箱（最多 30 份）</span>
+              <button type="button" class="btn btn-xs btn-pri" id="btnNewDraft">+ 新建空白</button>
+            </div>
+            <div class="draft-list" id="draftList"></div>
+            <div class="pop-foot-row">
+              <label class="chk-mini" title="取消勾选可导出不含图片本体的轻量纯结构 JSON">
+                <input type="checkbox" id="chkExportEmbedImgs" checked />
+                <span>导出工程含图</span>
+              </label>
+              <span class="sp"></span>
+              <button type="button" class="btn btn-xs" id="btnImportDeck">导入 .deck.json</button>
+              <button type="button" class="btn btn-xs" id="btnExportDeck">导出 .deck.json</button>
+              <input type="file" id="inpImportDeck" accept=".json,.deck.json" hidden />
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-sm" id="btnTplModal">母版管理</button>
+        <button type="button" class="btn btn-sm" id="btnFullscreen" title="纯前端全屏顺一遍 (E 键直达编辑)">▶ 全屏预览</button>
+        <button type="button" class="btn btn-sm btn-pri" id="btnExportPptx">↓ 导出 .pptx</button>
+      </div>
+    </header>
+
+    <!-- LAYER 2: 3-Cabin Mode Switcher -->
+    <nav class="mode-bar" id="modeBar">
+      <button type="button" class="mode-tab active" data-mode="shell">
+        <span>1. 封面 / 目录 / 总结过渡页</span>
+        <span class="mode-cnt" id="cntModeShell">0</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="data">
+        <span>2. 数据工作台 (16 风格 + 多表)</span>
+        <span class="mode-cnt" id="cntModeData">0</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="photo">
+        <span>3. 图文实拍工作台 (5 版式 + 圈画)</span>
+        <span class="mode-cnt" id="cntModePhoto">0</span>
+      </button>
+      <span class="sp"></span>
+      <span class="mode-hint" id="modeDesc">零登录本地优先 · 100% 保留企业母版基因 · 导出原生可编辑 .pptx</span>
+    </nav>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="workspace is-wide" id="workspace">
+      <!-- Left Pane: All-Slide Outline -->
+      <aside class="outline-pane">
+        <div class="pane-head">
+          <span>全片页序总览</span>
+          <span class="muted-xs" id="outlineTotal">0 页</span>
+        </div>
+        <div class="outline-list" id="outlineList"></div>
+        <div class="outline-foot" id="outlineFoot">
+          <div class="outline-foot-row">
+            <button type="button" class="btn btn-xs btn-pri" data-add-slide="data">+ 数据页</button>
+            <button type="button" class="btn btn-xs btn-pri" data-add-slide="photo">+ 图文实拍页</button>
+          </div>
+          <div class="outline-foot-row">
+            <button type="button" class="btn btn-xs" data-add-free="summary">+ 总结页</button>
+            <button type="button" class="btn btn-xs" data-add-free="section">+ 过渡页</button>
+            <button type="button" class="btn btn-xs" data-add-free="blank">+ 白板</button>
+          </div>
+          <button type="button" class="btn btn-xs" id="btnMergeDataSlides" title="勾选 2~4 页数据页合并为同页多表对比">⊞ 合并数据页同页对比</button>
+        </div>
+      </aside>
+
+      <!-- Center Pane: LAYER 3 WPS Docked Ribbon + 16:9 Stage + HUD + Mini Data Drawer + Controls -->
+      <section class="center-pane">
+        <!-- LAYER 3: WPS-Style Fixed Docked Top Format Ribbon -->
+        <div class="wps-ribbon" id="wpsRibbon"></div>
+
+        <!-- 16:9 Live Template Stage -->
+        <div class="stage-wrap">
+          <div class="stage" id="stage" tabindex="0"></div>
+          <div class="stage-hud" id="stageHud">
+            <span id="hudText">点击文字直接编辑与划词排版 · 拖拽边框或 ⠿ 把手移位 · 拉 8 手柄自由缩放</span>
+            <span class="sp"></span>
+            <span class="hud-tip" id="hudMeta">16:9 · 1:1 母版实时叠加</span>
+          </div>
+        </div>
+
+        <!-- Optional Bottom Mini-Data Drawer for Chart / Card Editing -->
+        <div class="mini-data-drawer" id="miniDataDrawer" hidden></div>
+
+        <!-- Bottom Contextual Controls -->
+        <div class="editor-bar" id="editorBar"></div>
+      </section>
+
+      <!-- Right Contextual Drawer (16-Style Gallery in Data mode; Local Photo Library in Photo mode) -->
+      <aside class="right-drawer" id="rightDrawer" hidden></aside>
+    </main>
+  </div>
+
+  <!-- Template Manager Modal -->
+  <div class="modal" id="tplModal" hidden>
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <strong>企业母版管理与版式映射</strong>
+        <button type="button" class="modal-close" data-close-modal="tplModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="tpl-list" id="tplList"></div>
+        <form class="tpl-upload-box" id="tplUploadForm">
+          <div class="tpl-up-title">上传任意企业 .pptx 母版（自动校验无 VBA 宏 + 提取 4 版式 / 目录图标 / theme1.xml）</div>
+          <div class="tpl-up-row">
+            <input type="text" id="inpTplName" class="inp" placeholder="母版名称（可选，默认取文件名）" />
+            <input type="file" id="inpTplFile" accept=".pptx" required />
+            <button type="submit" class="btn btn-sm btn-pri" id="btnUploadTpl">上传并解析</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Data Diff Modal -->
+  <div class="modal" id="liveDiffModal" hidden>
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <strong>外部数据源变动核对（绝不静默覆盖讲解文字）</strong>
+        <button type="button" class="modal-close" data-close-modal="liveDiffModal">×</button>
+      </div>
+      <div class="modal-body" id="liveDiffBody"></div>
+    </div>
+  </div>
+
+  <!-- Merge Data Slides Modal -->
+  <div class="modal" id="mergeDataModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>合并数据页为同页多表对比</strong>
+        <button type="button" class="modal-close" data-close-modal="mergeDataModal">×</button>
+      </div>
+      <div class="modal-body" id="mergeDataBody"></div>
+    </div>
+  </div>
+
+  <!-- Re-Pull Data Source Modal -->
+  <div class="modal" id="repullDataModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>重新拉取数据源（保留标题与核心解读文字）</strong>
+        <button type="button" class="modal-close" data-close-modal="repullDataModal">×</button>
+      </div>
+      <div class="modal-body" id="repullDataBody"></div>
+    </div>
+  </div>
+
+  <!-- Pure Frontend Canvas Photo Annotator Modal -->
+  <div class="modal" id="annotModal" hidden>
+    <div class="modal-card annot-modal-card">
+      <div class="modal-head">
+        <strong id="annotTitle">现场图片圈画标注</strong>
+        <button type="button" class="modal-close" data-close-modal="annotModal">×</button>
+      </div>
+      <div class="annot-toolbar">
+        <span class="ed-lbl">工具：</span>
+        <button type="button" class="pill-btn active" data-annot-tool="rect">□ 红框标记</button>
+        <button type="button" class="pill-btn" data-annot-tool="arrow">↗ 双描边红箭头</button>
+        <span class="ed-sep"></span>
+        <span class="ed-lbl">线宽：</span>
+        <button type="button" class="pill-btn" data-annot-w="3">细</button>
+        <button type="button" class="pill-btn active" data-annot-w="5">中</button>
+        <button type="button" class="pill-btn" data-annot-w="8">粗</button>
+        <span class="ed-sep"></span>
+        <button type="button" class="btn btn-xs" id="btnAnnotUndo">↶ 撤销 (⌘Z)</button>
+        <button type="button" class="btn btn-xs" id="btnAnnotClear">清空</button>
+        <button type="button" class="btn btn-xs" id="btnAnnotRestore" hidden>↺ 恢复原图</button>
+        <span class="sp"></span>
+        <button type="button" class="btn btn-sm" id="btnAnnotCancel">取消</button>
+        <button type="button" class="btn btn-sm btn-pri" id="btnAnnotSave">保存标注</button>
+      </div>
+      <div class="annot-canvas-wrap">
+        <canvas id="annotCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Presentation Preview Overlay -->
+  <div class="fs-overlay" id="fsOverlay" hidden>
+    <div class="fs-topbar">
+      <strong id="fsTitle">全屏顺一遍预览</strong>
+      <span class="fs-counter" id="fsCounter">1 / 1</span>
+      <span class="sp"></span>
+      <button type="button" class="fs-btn" id="btnFsEdit" title="快捷键 E">✎ 编辑此页 (E)</button>
+      <button type="button" class="fs-btn" id="btnFsNative">⛶ 浏览器全屏</button>
+      <button type="button" class="fs-btn is-close" id="btnFsClose" title="快捷键 ESC">退出 (ESC)</button>
+    </div>
+    <div class="fs-body">
+      <button type="button" class="fs-nav fs-prev" id="btnFsPrev" title="上一页">‹</button>
+      <div class="fs-stage-host" id="fsStageHost"></div>
+      <button type="button" class="fs-nav fs-next" id="btnFsNext" title="下一页">›</button>
+    </div>
+    <div class="fs-bar" id="fsJumpBar"></div>
+  </div>
+
+  <!-- Hidden file inputs -->
+  <input type="file" id="inpFreeImgFile" accept="image/*" hidden />
+  <input type="file" id="inpPhotoFiles" accept="image/*" multiple hidden />
+
+  <!-- Toast notification -->
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+services:
+  pptx-workbench:
+    build: .
+    container_name: pptx-workbench
+    ports:
+      - "8000:8000"
+    environment:
+      - PPTX_WORKBENCH_DATA_DIR=/app/data
+    volumes:
+      - ./data/templates:/app/data/templates
+    restart: unless-stopped
