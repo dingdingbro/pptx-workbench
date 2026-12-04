@@ -19,6 +19,11 @@ from backend.engine.data_renderers.col_view import (
     ColViewResult,
     apply_col_view,
 )
+from backend.engine.data_renderers.layout_math import (
+    PT_CM,
+    compute_auto_row_ratios,
+    fit_table_pt,
+)
 from backend.engine.primitives import (
     add_rect,
     add_textbox,
@@ -643,21 +648,73 @@ def _enforce_single_solid_anchor(slide, new_elems: List[Any], theme: RenderTheme
                     r_clr.set("val", sub_hex)
 
 
-def _auto_stack_v_ratios(blocks: List[Dict[str, Any]]) -> List[float]:
+def tighten_tables_in_rect(
+    slide,
+    before_ids: set,
+    max_bottom_cm: float,
+    *,
+    dense: bool = False,
+) -> None:
+    """Export-time safeguard: tighten table cell padding & clamp row heights so PowerPoint/WPS never pushes a table past its block bottom."""
+    for sh in list(slide.shapes):
+        if id(sh._element) in before_ids:
+            continue
+        if not (getattr(sh, "has_table", False) and sh.has_table):
+            continue
+        tbl = sh.table
+        pad_v = Cm(0.02 if dense else 0.04)
+        pad_h = Cm(0.10 if dense else 0.12)
+        for row in tbl.rows:
+            for cell in row.cells:
+                cell.margin_top = pad_v
+                cell.margin_bottom = pad_v
+                cell.margin_left = pad_h
+                cell.margin_right = pad_h
+        try:
+            top_cm = sh.top / 360000.0
+            cur_h_cm = sh.height / 360000.0
+            if top_cm + cur_h_cm > max_bottom_cm + 0.02:
+                sh.height = Cm(max(0.8, max_bottom_cm - top_cm))
+            frame_h = sh.height / 360000.0
+            rows = list(tbl.rows)
+            tot = sum(r.height / 360000.0 for r in rows)
+            if tot > frame_h + 0.02 and rows:
+                mins = []
+                for r in rows:
+                    pts = [
+                        run.font.size.pt
+                        for c in r.cells
+                        for p in c.text_frame.paragraphs
+                        for run in p.runs
+                        if run.font.size is not None
+                    ]
+                    pt = max(pts) if pts else 9.0
+                    mins.append(pt * PT_CM * 1.16 + (0.04 if dense else 0.08))
+                sum_mins = sum(mins)
+                if sum_mins >= frame_h:
+                    scale_min = frame_h / max(0.5, sum_mins)
+                    for r, mn in zip(rows, mins):
+                        r.height = Cm(max(0.28, mn * scale_min))
+                else:
+                    k = frame_h / tot
+                    scaled = [max(mn, (r.height / 360000.0) * k) for r, mn in zip(rows, mins)]
+                    s_tot = sum(scaled)
+                    if s_tot > frame_h + 0.01:
+                        # Shrink excess above mins proportionally so sum(row.height) <= frame_h
+                        excess = [max(0.0, hv - mn) for hv, mn in zip(scaled, mins)]
+                        sum_ex = sum(excess) or 1.0
+                        over = s_tot - frame_h
+                        scaled = [hv - over * (ex / sum_ex) for hv, ex in zip(scaled, excess)]
+                    for r, hv in zip(rows, scaled):
+                        r.height = Cm(max(0.28, hv))
+        except Exception:
+            pass
+
+
+def _auto_stack_v_ratios(blocks: List[Dict[str, Any]], area_w_cm: float = 31.3, area_h_cm: float = 12.6) -> List[float]:
     if len(blocks) < 2:
         return [0.5, 0.5]
-    from backend.engine.data_renderers.attachments import extract_att_flags
-
-    def _w(b: Dict[str, Any]) -> float:
-        r = max(2, min(10, len(b.get("rows") or []) or 3))
-        att = extract_att_flags(b)
-        txt = str(b.get("side_text") or "")
-        lines = min(4, max(1, len(txt.splitlines()))) if txt.strip() else 1
-        return r + 1.4 + (1.8 if att.get("kpi") else 0.0) + ((1.3 + (lines - 1) * 0.55) if (att.get("side") or att.get("points")) else 0.0)
-
-    w0, w1 = _w(blocks[0]), _w(blocks[1])
-    r0 = max(0.42, min(0.58, w0 / max(1.0, w0 + w1)))
-    return [r0, 1.0 - r0]
+    return compute_auto_row_ratios(blocks, "stack_v", area_w_cm, area_h_cm)
 
 
 def _resolve_split_ratios(cfg: Dict[str, Any], eff_lay: str, n: int) -> Optional[List[float]]:
@@ -773,7 +830,30 @@ def render_single_data_block(
         "chart_small_multiples": render_chart_small_multiples,
     }
     fn = dispatch.get(v, render_tbl_three_line)
-    fn(slide, view_cfg, rect_cm=inner_rect, theme=theme, col_view=col_view)
+    before_tbl_refs = list(slide.shapes._spTree)
+    before_tbl_ids = {id(el) for el in before_tbl_refs}
+    # Pass optional row-synced table font size to table renderers without mutating caller cfg
+    exec_cfg = view_cfg
+    if row_sync and row_sync.get("sync_table_pt") and not view_cfg.get("table_font_pt"):
+        exec_cfg = dict(view_cfg, _sync_table_pt=float(row_sync["sync_table_pt"]))
+    fn(slide, exec_cfg, rect_cm=inner_rect, theme=theme, col_view=col_view)
+    fit_info = fit_table_pt(
+        headers,
+        rows,
+        inner_rect[2],
+        inner_rect[3],
+        variant=v,
+        has_summary=(summary_mode(view_cfg) in ("sum", "avg") and len(rows) >= 2),
+        col_widths=col_view.widths if col_view else None,
+        has_builtin_box=(v == "kpi_rank_table" and not view_cfg.get("hide_builtin_box") and not (view_cfg.get("attachments") or view_cfg.get("att"))),
+        key_col=key_col,
+    )
+    tighten_tables_in_rect(
+        slide,
+        before_tbl_ids,
+        max_bottom_cm=inner_rect[1] + inner_rect[3],
+        dense=bool(fit_info.get("dense")),
+    )
 
 
 def render_data_slide(
@@ -821,7 +901,7 @@ def render_data_slide(
     elif n == 2:
         gap = 0.44
         avail = rh0 - gap
-        r = ratios or _auto_stack_v_ratios(blocks)
+        r = ratios or _auto_stack_v_ratios(blocks, rw0, rh0)
         h1 = avail * r[0]
         sub_rects = [(rx0, ry0, rw0, h1), (rx0, ry0 + h1 + gap, rw0, avail - h1)]
     elif n == 3 and eff_lay == "row_3":
@@ -837,26 +917,50 @@ def render_data_slide(
         gx, gy = 0.52, 0.42
         avail_w = rw0 - gx
         r = ratios or [0.5, 0.5]
-        ch = (rh0 - gy) / 2.0
+        avail_h = rh0 - gy
+        row_ratios = compute_auto_row_ratios(blocks[:n], "grid_4", rw0, rh0, r)
+        row_hs = [avail_h * row_ratios[0], avail_h * row_ratios[1]] if len(row_ratios) >= 2 else [rh0]
         for i in range(n):
             col = i % 2
+            row_i = i // 2
             cw = avail_w * r[col]
             sx = rx0 if col == 0 else (rx0 + avail_w * r[0] + gx)
-            sub_rects.append((sx, ry0 + (i // 2) * (ch + gy), cw, ch))
+            sy = ry0 if row_i == 0 else (ry0 + row_hs[0] + gy)
+            sub_rects.append((sx, sy, cw, row_hs[row_i]))
+
+    row_groups: List[List[int]] = []
+    if eff_lay == "split_h" and n >= 2:
+        row_groups = [[0, 1]]
+    elif eff_lay == "row_3" and n >= 2:
+        row_groups = [list(range(min(3, n)))]
+    elif eff_lay == "grid_4" and n >= 2:
+        row_groups = [[0, 1], [2, 3]] if n >= 4 else [[0, 1]]
 
     slide_sub = clean_placeholder_text(cfg.get("subtitle"))
-    prepared: List[Dict[str, Any]] = []
+    raw_sub_ttls: List[str] = []
     for bi, blk in enumerate(blocks[:n]):
-        sx, sy, sw, sh = sub_rects[bi]
         sub_ttl = clean_placeholder_text(blk.get("subtitle"))
         if sub_ttl and slide_sub and sub_ttl == slide_sub and len(sub_ttl) > 16:
             ds_lbl = (blk.get("data_source") or {}).get("label") if isinstance(blk.get("data_source"), dict) else ""
             sub_ttl = str(ds_lbl or f"数据块 {bi + 1}")
-        if sub_ttl:
-            hdr_h = 0.66 if sw < 18.0 else 0.72
+        raw_sub_ttls.append(sub_ttl)
+
+    # Row-level header band alignment: if any sibling in a horizontal row has a subtitle, all siblings reserve identical header height
+    row_hdr_by_idx: Dict[int, float] = {}
+    for grp in row_groups:
+        if any(raw_sub_ttls[idx] for idx in grp if idx < n):
+            max_h = max(0.66 if sub_rects[idx][2] < 18.0 else 0.72 for idx in grp if idx < n)
+            for idx in grp:
+                row_hdr_by_idx[idx] = max_h
+
+    prepared: List[Dict[str, Any]] = []
+    for bi, blk in enumerate(blocks[:n]):
+        sx, sy, sw, sh = sub_rects[bi]
+        sub_ttl = raw_sub_ttls[bi]
+        hdr_h = row_hdr_by_idx.get(bi, (0.66 if sw < 18.0 else 0.72) if sub_ttl else 0.0)
+        if hdr_h > 0:
             inner_rect = (sx, sy + hdr_h + 0.10, sw, max(2.2, sh - hdr_h - 0.10))
         else:
-            hdr_h = 0.0
             inner_rect = (sx, sy, sw, sh)
         view_cfg, _ = apply_col_view(blk)
         b_headers, b_rows = norm_grid(view_cfg)
@@ -879,14 +983,6 @@ def render_data_slide(
                 "scale_f": eff_data_scale(inner_rect[2], inner_rect[3]),
             }
         )
-
-    row_groups: List[List[int]] = []
-    if eff_lay == "split_h" and n >= 2:
-        row_groups = [[0, 1]]
-    elif eff_lay == "row_3" and n >= 2:
-        row_groups = [list(range(min(3, n)))]
-    elif eff_lay == "grid_4" and n >= 2:
-        row_groups = [[0, 1], [2, 3]] if n >= 4 else [[0, 1]]
 
     row_sync_by_idx: Dict[int, Dict[str, Any]] = {}
     for grp in row_groups:

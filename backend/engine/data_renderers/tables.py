@@ -20,6 +20,7 @@ from backend.engine.data_renderers import (
     summary_mode,
 )
 from backend.engine.data_renderers.col_view import ColViewResult
+from backend.engine.data_renderers.layout_math import fit_table_pt
 from backend.engine.primitives import add_rect, fmt_num, to_num
 from backend.engine.theme import RenderTheme
 
@@ -46,11 +47,32 @@ def calc_summary_row(headers: List[str], shown: List[List[str]], mode: str) -> L
     return out
 
 
-def _auto_table_pt(total_rows: int, rh_cm: float, scale: float, base_small: float = 12.5) -> float:
-    raw = (base_small if total_rows <= 8 else (11.5 if total_rows <= 11 else 10.5)) * scale
-    row_cm = rh_cm / max(1, total_rows)
-    fit_pt = max(9.0, (row_cm - 0.12) / 0.042)
-    return max(9.5, min(13.5, min(max(10.5, raw), fit_pt)))
+def _fit_tbl_pt(
+    cfg: Dict[str, Any],
+    headers: List[str],
+    rows: List[List[str]],
+    rw: float,
+    rh: float,
+    *,
+    variant: str,
+    show_sum: bool = False,
+    col_view: Optional[ColViewResult] = None,
+    key_col: int = 1,
+) -> float:
+    fit = fit_table_pt(
+        headers,
+        rows,
+        rw,
+        rh,
+        variant=variant,
+        has_summary=show_sum,
+        col_widths=col_view.widths if col_view else None,
+        key_col=key_col,
+    )
+    auto_pt = float(fit["pt"])
+    if cfg.get("_sync_table_pt") and not cfg.get("table_font_pt"):
+        auto_pt = min(auto_pt, float(cfg["_sync_table_pt"]))
+    return resolve_table_font_pt(cfg, auto_pt)
 
 
 def render_tbl_three_line(
@@ -70,10 +92,9 @@ def render_tbl_three_line(
     show_sum = sm in ("sum", "avg") and len(shown) >= 2
     total_rows = 1 + len(shown) + (1 if show_sum else 0)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, _auto_table_pt(total_rows, rh, scale, 12.5))
-    hdr_pt = max(fpt, min(13.5, 12.0 * scale)) if not cfg.get("table_font_pt") else fpt
     key_col = detect_key_col(headers[:ncols], shown, cfg)
+    fpt = _fit_tbl_pt(cfg, headers[:ncols], shown, rw, rh, variant="tbl_three_line", show_sum=show_sum, col_view=col_view, key_col=key_col)
+    hdr_pt = min(15.0, fpt + 0.4) if not cfg.get("table_font_pt") else fpt
 
     t_shape = slide.shapes.add_table(total_rows, ncols, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table
@@ -156,10 +177,9 @@ def render_tbl_focus_col(
     show_sum = sm in ("sum", "avg") and len(shown) >= 2
     total_rows = 1 + len(shown) + (1 if show_sum else 0)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, _auto_table_pt(total_rows, rh, scale, 12.2))
-    hdr_pt = max(fpt, min(13.5, 12.0 * scale)) if not cfg.get("table_font_pt") else fpt
     key_col = detect_key_col(headers[:ncols], shown, cfg)
+    fpt = _fit_tbl_pt(cfg, headers[:ncols], shown, rw, rh, variant="tbl_focus_col", show_sum=show_sum, col_view=col_view, key_col=key_col)
+    hdr_pt = min(15.0, fpt + 0.4) if not cfg.get("table_font_pt") else fpt
     is_dark = theme.mood == "charcoal_executive"
 
     t_shape = slide.shapes.add_table(total_rows, ncols, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
@@ -243,8 +263,7 @@ def render_tbl_inline_bars(
     total_rows = 1 + len(shown) + (1 if show_sum else 0)
     key_col = detect_key_col(headers[:ncols], shown, cfg)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, _auto_table_pt(total_rows, rh, scale, 12.0))
+    fpt = _fit_tbl_pt(cfg, headers[:ncols], shown, rw, rh, variant="tbl_inline_bars", show_sum=show_sum, col_view=col_view, key_col=key_col)
 
     t_shape = slide.shapes.add_table(total_rows, ncols + 1, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table
@@ -378,8 +397,7 @@ def render_mat_heat_table(
     show_sum = sm in ("sum", "avg") and len(shown) >= 2
     total_rows = 1 + len(shown) + (1 if show_sum else 0)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, _auto_table_pt(total_rows, rh, scale, 12.0))
+    fpt = _fit_tbl_pt(cfg, headers[:ncols], shown, rw, rh, variant="mat_heat_table", show_sum=show_sum, col_view=col_view)
 
     all_vals: List[float] = []
     for r in shown:
@@ -430,7 +448,7 @@ def render_mat_heat_table(
             tbl.cell(0, ci),
             headers[ci],
             theme=theme,
-            size_pt=max(fpt, min(13.0, 12.0 * scale)) if not cfg.get("table_font_pt") else fpt,
+            size_pt=min(14.5, fpt + 0.4) if not cfg.get("table_font_pt") else fpt,
             bold=True,
             color=theme.white if is_dark else theme.primary_deep,
             fill=(theme.primary_deep if ci > 0 else theme.charcoal) if is_dark else theme.tint_bg,
@@ -524,9 +542,8 @@ def render_tbl_two_tier(
     if not any(groups[1:]) and ncols > 1:
         groups = [None] + ["核心指标组"] * (ncols - 1)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, _auto_table_pt(total_rows, rh, scale, 12.2))
     key_col = detect_key_col(headers, shown, cfg)
+    fpt = _fit_tbl_pt(cfg, headers, shown, rw, rh, variant="tbl_two_tier", show_sum=show_sum, col_view=col_view, key_col=key_col)
 
     t_shape = slide.shapes.add_table(total_rows, ncols, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table

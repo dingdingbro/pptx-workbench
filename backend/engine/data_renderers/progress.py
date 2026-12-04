@@ -26,6 +26,7 @@ from backend.engine.data_renderers import (
     style_clean_cell,
 )
 from backend.engine.data_renderers.col_view import ColViewResult
+from backend.engine.data_renderers.layout_math import fit_table_pt
 from backend.engine.primitives import (
     add_auto_pill,
     add_hline,
@@ -405,8 +406,9 @@ def render_prog_task_table(
         None,
     )
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, max(10.5, (13.0 if total_rows <= 7 else (12.0 if total_rows <= 10 else 10.5)) * scale))
+    fit_p5 = fit_table_pt(headers, shown, rw, rh, variant="prog_task_table", col_widths=col_view.widths if col_view else None)
+    auto_p5 = min(float(fit_p5["pt"]), float(cfg["_sync_table_pt"])) if (cfg.get("_sync_table_pt") and not cfg.get("table_font_pt")) else float(fit_p5["pt"])
+    fpt = resolve_table_font_pt(cfg, auto_p5)
 
     t_shape = slide.shapes.add_table(total_rows, ncols, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table
@@ -483,8 +485,9 @@ def render_prog_status_light(
     suf = "%" if is_pct else ""
 
     total_rows = 1 + len(shown)
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, max(10.5, (13.0 if total_rows <= 7 else (12.0 if total_rows <= 10 else 10.5)) * scale))
+    fit_p6 = fit_table_pt(headers, shown, rw, rh, variant="prog_status_light", key_col=key_col)
+    auto_p6 = min(float(fit_p6["pt"]), float(cfg["_sync_table_pt"])) if (cfg.get("_sync_table_pt") and not cfg.get("table_font_pt")) else float(fit_p6["pt"])
+    fpt = resolve_table_font_pt(cfg, auto_p6)
 
     t_shape = slide.shapes.add_table(total_rows, 5, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table

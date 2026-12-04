@@ -3,6 +3,7 @@ import { escapeHtml } from "../core/events.js";
 import { state } from "../core/store.js";
 import { ATT_LABELS, ATT_SIDE_POSITIONS, ensureAttachmentsObj, extractAttFlags } from "./data-attachments.js";
 import { hasColView } from "./data-col-view.js";
+import { getChartLabelMode } from "./data-layout-math.js";
 import {
   CHART_VARIANTS,
   COL_GEOM_VARIANTS,
@@ -193,10 +194,17 @@ function _renderContextualL2PropsHtml(slide, blk, activeVar) {
         : valCols.slice(0, 4).map((ci) => String(blk.headers[ci] || `指标${ci}`));
     const scMap = blk.series_colors || {};
 
+    const lblMode = getChartLabelMode(blk);
     chartExtraHtml = `
       <div class="gal-opt-row">
-        <label class="chk-mini"><input type="checkbox" id="chkChartLbl" ${blk.chart_show_labels !== false ? "checked" : ""} /><span>数据标签</span></label>
-        ${activeVar !== "chart_small_multiples" ? `<label class="chk-mini"><input type="checkbox" id="chkChartTbl" ${blk.chart_show_table ? "checked" : ""} /><span>底表</span></label>` : ""}
+        <span class="muted-xs">标签：</span>
+        ${[["auto", "自动"], ["on", "开"], ["off", "关"]]
+          .map(
+            ([m, l]) =>
+              `<button type="button" class="pill-btn${lblMode === m ? " active" : ""}" data-chart-lbl-mode="${m}" title="${m === "auto" ? "自动按宽度与系列数防重叠" : m === "on" ? "强制显示数据标签" : "隐藏数据标签"}">${l}</button>`
+          )
+          .join("")}
+        ${activeVar !== "chart_small_multiples" ? `<label class="chk-mini" style="margin-left:auto"><input type="checkbox" id="chkChartTbl" ${blk.chart_show_table ? "checked" : ""} /><span>底表</span></label>` : ""}
         <label class="chk-mini"><input type="checkbox" id="chkChartGrad" ${blk.chart_gradient !== false ? "checked" : ""} /><span>渐变柱</span></label>
       </div>
       ${
@@ -255,11 +263,21 @@ function _renderContextualL2PropsHtml(slide, blk, activeVar) {
       ${colInspector}
       <div class="l2-sec-title">
         <span>通用可拆卸挂件${isMulti ? `（子表 #${subIdx + 1}）` : ""}</span>
-        ${
-          attFlags.alert
-            ? `<button type="button" class="pill-btn" data-l2-act="att_flip_alert" title="切换警示条在顶部或底部">警示:${attObj.alert_pos === "top" ? "顶" : "底"}⇅</button>`
-            : ""
-        }
+        <span style="display:inline-flex;gap:4px;margin-left:auto">
+          ${
+            isMulti
+              ? (() => {
+                  const allSideOn = blocks.every((b) => Boolean(extractAttFlags(b)?.side));
+                  return `<button type="button" class="pill-btn${allSideOn ? " active" : ""}" data-l2-act="att_all_side" title="一键为本页全部子表同时开启或关闭结论卡（同行自动对齐）">${allSideOn ? "✓ 全表已开说明" : "+ 全表加结论"}</button>`;
+                })()
+              : ""
+          }
+          ${
+            attFlags.alert
+              ? `<button type="button" class="pill-btn" data-l2-act="att_flip_alert" title="切换警示条在顶部或底部">警示:${attObj.alert_pos === "top" ? "顶" : "底"}⇅</button>`
+              : ""
+          }
+        </span>
       </div>
       <div class="gal-opt-row">
         ${Object.entries(ATT_LABELS)

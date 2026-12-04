@@ -2,7 +2,7 @@
 
 **Template-First Native Editable `.pptx` Studio for Teams**
 
-[中文 README](README.md) · [Download Desktop App (Releases)](https://github.com/dingdingbro/pptx-workbench/releases) · [Architecture Plan](docs/ARCHITECTURE_PLAN.md) · [Data V2 Responsive Spec](docs/DATA_V2_RESPONSIVE_LAYOUT_SPEC.md) · [Data Connector Guide](docs/CONNECTOR_GUIDE.md) · [Corporate Template Spec](docs/TEMPLATE_SPEC.md)
+[中文 README](README.md) · [Download Desktop App (Releases)](https://github.com/dingdingbro/pptx-workbench/releases) · [Architecture Plan](docs/ARCHITECTURE_PLAN.md) · [Data V2 Responsive Spec](docs/DATA_V2_RESPONSIVE_LAYOUT_SPEC.md) · [General-Purpose Roadmap (V2.5)](docs/DATA_V2_5_GENERAL_PURPOSE_ROADMAP.md) · [Data Connector Guide](docs/CONNECTOR_GUIDE.md) · [Corporate Template Spec](docs/TEMPLATE_SPEC.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/dingdingbro/pptx-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/dingdingbro/pptx-workbench/actions/workflows/ci.yml)
@@ -28,7 +28,7 @@
 - **FreeCanvas Presets**: Summary/Plan two-column cards, borderless Section Dividers (`52pt/36pt`), and Free Whiteboards (`Ctrl+V` paste screenshots + multi-run rich text up to `64pt`).
 - **Custom Outline Order & Fullscreen Preview**: Drag-reorder slides, click page numbers to jump, auto-skip empty placeholder slides on export, and press `E` in Fullscreen Preview to jump directly to editing that slide.
 
-### 2. Data Studio V2 Cabin (22 Business Styles + Responsive Anti-Distortion + Multi-Block)
+### 2. Data Studio V2.5 Cabin (22 Business Styles + Pure Layout Math + Deduplicated Attachments)
 
 ![Data Studio V2 Progressive UI Preview](docs/previews/data_v2_progressive_ui_preview.png)
 
@@ -39,10 +39,17 @@
   - **Tables `T1–T5`**: Minimal 3-line table, Focus-column highlight, Inline data-bar table, Multi-period heat matrix, **Two-Tier Grouped Header Table (`T5`)**.
   - **KPI & Rankings `K1–K5`**: KPI summary cards, Hero + progress ranking, Compact ranked table, Adaptive capsule ranking, **Delta / MoM Change Ranking (`K5`)**.
   - **Progress & Targets `P1–P6`**: Progress card deck, Native Donut + breakdown (automatic "Other" long-tail grouping), Target baseline bar chart, Red/Amber/Green 3-tier kanban, **Task Progress Table (`P5`)**, **Status-Light Target Table (`P6`)**.
-  - **Native Charts `C1–C6`**: Multi-period line chart (`<c:dispBlanksAs val="gap"/>`), Grouped column chart (`<c:dTable>` & `<a:gradFill>`), Stacked column + anomaly alert, Chart + insight cards, **100% Stacked Bar (`C5`)**, **Small Multiples Line Grid (`C6`, shared Y-axis scale)** — with per-series custom colors, number formats, and WPS-safe per-series data label sizing.
+  - **Native Charts `C1–C6`**: Multi-period line chart (`<c:dispBlanksAs val="gap"/>`), Grouped column chart (`<c:dTable>` & `<a:gradFill>`), Stacked column + anomaly alert, Chart + insight cards, **100% Stacked Bar (`C5`)**, **Small Multiples Line Grid (`C6`, shared Y-axis scale)** — with per-series custom colors, number formats, **3-state data labels (`auto / on / off` density-aware anti-overlap)**, and WPS-safe per-series data label sizing.
 - **7-Shape Smart Recommender & L0/L1/L2 Progressive UI**: Profiles table shapes automatically, showcases Top 3 real-data mini previews with 120ms debounced zero-side-effect hover preview, and collapses unfit styles with explanations.
-- **1:1 Frontend/Backend Responsive Anti-Distortion Engine**: Caps table row heights naturally, wraps KPI cards and fluid rank bars in narrow blocks, dynamically matches SVG `viewBox` aspect ratios (zero squashed text or circles), and enforces single-solid-anchor color restraint across multi-block slides.
-- **5-Way Auto-Fit Universal Attachments**: Independently toggle Top KPI Strip, Conclusion Card, Numbered Points, and Alert Banner on any block with **`auto / left / right / bottom / top`** positioning, density-aware conclusion card auto-fit typography, and 1:1 horizontal bottom-card alignment across `split_h` rows.
+- **Mirrored Pure-Function Layout Math & 22-Style True Responsive Engine**:
+  - Zero-DOM mirrored math layer (`data-layout-math.js` / `layout_math.py`) delivers **CJK/ASCII width-aware table font fitting (`fitTablePt`)** (no broken short headers, restrained sparse scaling `<=15pt`, full respect for manual `table_font_pt`) and export-time **`tighten_tables`** overflow guardrails;
+  - **Two-Stage Elastic Row Allocation (`allocMinWant`)** dynamically balances dense vs. sparse rows in `stack_v` and `grid_4` while respecting manual `split_ratio` drags;
+  - Semantic responsive refactoring for narrow blocks (KPI grid wrapping, stacked hero/donut layouts, compact 3-tier kanban, aspect-matched SVGs) + single-solid-anchor color restraint.
+- **5-Way Auto-Fit Universal Attachments & 3-Profile General-Purpose Deduplication**:
+  - Independently toggle Top KPI Strip, Conclusion Card, Numbered Points, and Alert Banner (`auto / left / right / bottom / top`), plus one-click multi-block batch toggle (`+ 全表加结论` / `✓ 全表已开说明`) in the right drawer;
+  - **Data-Profile Aware Fact Pool + `shown` Deduplication**: distinguishes *Rate/Target*, *Absolute Financial/Volume*, and *Pure Text Schedule* datasets so KPI strip, alert banner, conclusion card, and numbered points present complementary insights with zero repetition;
+  - **Full-Row Horizontal Alignment**: aligns sibling subtitle headers, KPI/alert heights, bottom conclusion top/bottom baselines & fonts, similar table font sizes (`<=1.5pt` delta), and linked `auto` bottom docking across `split_h / row_3 / grid_4`, with auto-column horizontal points grids (`1–3 cols`) and optically centered side cards;
+  - **Zero-Footprint Empty Slide Note Ghost Entry**: empty slide-level `data_annot` takes zero vertical space and never leaks into `.pptx`, surfacing a subtle `＋ 添加整页数据解读` ghost trigger at bottom-left in edit mode.
 - **Non-Destructive Column View**: Focus columns, hide/restore columns without losing underlying data, sort ascending/descending (automatically pinning summary/total rows at the bottom), per-column alignment, and 1:1 drag column-width parity.
 - **Single-Slide Multi-Block Composer (1–4 Blocks) & Per-Block Live Sync**: Combine up to 4 blocks (`stack_v / split_h / row_3 / grid_4`) with draggable `split_ratio` dividers, lossless slide merge/split, and independent per-block Data Connector diff modals that **never silently overwrite your narrative or hand-edited cells**.
 
@@ -101,7 +108,7 @@ docker compose up -d --build
 pytest -v
 ```
 
-**54 automated tests** cover MIT template generation, VBA macro rejection, 1–8 item TOC icon cloning, all **22 business data styles**, 4 multi-block layouts & draggable `split_ratio`, non-destructive column view, 5-way auto-fit attachments & `split_h` horizontal alignment, modular visibility & space reclamation, native chart OOXML (`dispBlanksAs="gap"`, `dTable`, `gradFill`), all 5 photo layouts, EXIF transpose, `<500px` 2× upscale, mathematical zero-overflow bounding box checks, connectors API, and desktop server health.
+**60 automated tests** cover MIT template generation, VBA macro rejection, 1–8 item TOC icon cloning, all **22 business data styles**, 4 multi-block layouts with `allocMinWant` elastic rows & draggable `split_ratio`, CJK/ASCII width-aware `fitTablePt` & export-time `tighten_tables`, 3-profile fact deduplication, full-row horizontal alignment, 3-state chart data labels (`auto / on / off`), zero-leak empty `data_annot`, real `.pptx` shape boundary & table-height audits under light and dark themes, non-destructive column view, modular visibility & space reclamation, native chart OOXML (`dispBlanksAs="gap"`, `dTable`, `gradFill`), all 5 photo layouts, EXIF transpose, `<500px` 2× upscale, mathematical zero-overflow bounding box checks, connectors API, and desktop server health.
 
 ---
 

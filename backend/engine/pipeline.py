@@ -225,13 +225,16 @@ def render_pptx_bytes(
                 sw_cm=sw_cm,
                 sh_cm=sh_cm,
             )
-            # Sync computed annot_rect back into a temporary copy of extra_textboxes so data_annot aligns cleanly
+            # Sync computed annot_rect back into a temporary copy of extra_textboxes; omit empty/hidden data_annot so it never leaks to .pptx
             render_cfg = scfg
-            if annot_rect is not None and isinstance(scfg.get("extra_textboxes"), list):
-                ax, ay, aw, ah = annot_rect
+            if isinstance(scfg.get("extra_textboxes"), list):
                 patched = []
                 for tb in scfg["extra_textboxes"]:
-                    if isinstance(tb, dict) and (tb.get("role") == "data_annot" or tb.get("id") == "data_annot"):
+                    is_annot = isinstance(tb, dict) and (tb.get("role") == "data_annot" or tb.get("id") == "data_annot")
+                    if is_annot:
+                        if annot_rect is None:
+                            continue
+                        ax, ay, aw, ah = annot_rect
                         cp = dict(tb)
                         cp["x"] = round(ax / sw_cm * 100.0, 2)
                         cp["y"] = round(ay / sh_cm * 100.0, 2)

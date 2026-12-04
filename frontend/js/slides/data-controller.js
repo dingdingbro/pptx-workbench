@@ -527,6 +527,23 @@ export function bindDataStudioEvents({ renderAll }) {
     const s = activeSlide();
     if (!s || s.kind !== "data_sheet") return;
 
+    const expandGhostBtn = e.target.closest("[data-expand-annot-ghost]");
+    if (expandGhostBtn) {
+      e.stopPropagation();
+      setDataAnnotDock(s, s.annot_dock && s.annot_dock !== "none" ? s.annot_dock : "bottom");
+      const annotTb = (s.extra_textboxes || []).find((tb) => tb && (tb.id === "data_annot" || tb.role === "data_annot"));
+      if (annotTb) {
+        annotTb._ghostExpanded = true;
+        state.selBoxId = `etb:${annotTb.id}`;
+      }
+      renderAll();
+      requestAnimationFrame(() => {
+        const bodyEl = stage.querySelector('[data-box-id="etb:data_annot"] .etb-body');
+        if (bodyEl) bodyEl.focus();
+      });
+      return;
+    }
+
     const colPick = e.target.closest("[data-col-pick]");
     if (colPick) {
       e.stopPropagation();
@@ -641,6 +658,15 @@ export function bindDataStudioEvents({ renderAll }) {
         showToast(err.message);
       }
       return;
+    }
+
+    // Collapse empty ghost-expanded data_annot when clicking elsewhere on stage
+    if (!e.target.closest('[data-box-id="etb:data_annot"]')) {
+      const annotTb = (s.extra_textboxes || []).find((tb) => tb && (tb.id === "data_annot" || tb.role === "data_annot"));
+      if (annotTb && annotTb._ghostExpanded) {
+        annotTb._ghostExpanded = false;
+        renderStagePreview();
+      }
     }
 
     // Select active sub-block in multi-block slide (and clear any stale attachment/column selection)
@@ -907,6 +933,23 @@ export function bindDataStudioEvents({ renderAll }) {
       return;
     }
 
+    const chartLblBtn = e.target.closest("[data-chart-lbl-mode]");
+    if (chartLblBtn && blk) {
+      const mode = chartLblBtn.dataset.chartLblMode || "auto";
+      blk.data_labels_mode = mode;
+      if (mode === "auto") {
+        delete blk.chart_show_labels;
+        delete blk.show_data_labels;
+      } else {
+        blk.chart_show_labels = mode === "on";
+        blk.show_data_labels = mode === "on";
+      }
+      syncPrimaryFromSubBlock0(s);
+      markDirty({ immediate: true });
+      renderAll();
+      return;
+    }
+
     const sumBtn = e.target.closest("[data-sum-mode]");
     if (sumBtn && blk) {
       blk.summary_mode = sumBtn.dataset.sumMode;
@@ -946,6 +989,19 @@ export function bindDataStudioEvents({ renderAll }) {
         syncPrimaryFromSubBlock0(s);
         markDirty({ immediate: true });
         renderAll();
+      } else if (act === "att_all_side") {
+        const blocks = getSlideBlocks(s);
+        const allOn = blocks.every((b) => Boolean((b.attachments || b.att)?.side));
+        blocks.forEach((b) => {
+          const att = ensureAttachmentsObj(b);
+          att.side = !allOn;
+          if (!allOn && !att.side_pos) att.side_pos = "auto";
+        });
+        syncPrimaryFromSubBlock0(s);
+        syncSingleExplanationBar(s, { silent: true });
+        markDirty({ immediate: true });
+        renderAll();
+        showToast(!allOn ? "已为全部子表开启结论卡（同行自动对齐）" : "已关闭全部子表结论卡");
       } else if (act === "clear_series_colors") {
         delete blk.series_colors;
         syncPrimaryFromSubBlock0(s);

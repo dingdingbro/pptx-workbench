@@ -11,6 +11,7 @@ import { RestJsonConnector } from "../connectors/rest-connector.js";
 import { SampleConnector } from "../connectors/sample-connector.js";
 import { ATT_NARROW_W, computeRowBandSync, effDataScale, extractAttFlags, getAttMainSizeCm, wrapWithAttachmentsHtml } from "./data-attachments.js";
 import { buildColView, formatCellByNumFmt, hasColView } from "./data-col-view.js";
+import { fitTablePt, resolveChartLabelsOn } from "./data-layout-math.js";
 import {
   COL_GEOM_VARIANTS,
   DATA_STYLES,
@@ -25,8 +26,10 @@ import {
 import {
   buildMultiGridStyle,
   getActiveDataBlock,
+  getGridRowRatios,
   getSlideBlocks,
   getSplitRatios,
+  isDataAnnotEmpty,
   isMultiBlockSlide,
   resolveSplitLayout,
   syncPrimaryFromSubBlock0,
@@ -37,14 +40,26 @@ const MAX_SHOW_ROWS = 14;
 const MAX_SHOW_COLS = 12;
 const TASK_STATUS_RE = /(已完成|已闭环|已达成|完成|进行中|推进中|稳步推进|未开始|待启动|待执行|延期|逾期|滞后|暂停|预警|关闭|已关闭)/;
 
-function _computeMainRectPct(slide) {
+function _isDataAnnotActiveOnStage(slide, isPresent = false) {
+  const dock = slide.annot_dock || "bottom";
+  if (dock === "none") return { visible: false, tb: null, ghost: false };
+  const tb = (slide.extra_textboxes || []).find((t) => t && (t.id === "data_annot" || t.role === "data_annot")) || null;
+  if (!tb) return { visible: false, tb: null, ghost: !isPresent };
+  const empty = isDataAnnotEmpty(tb);
+  if (!empty) return { visible: true, tb, ghost: false };
+  const active = !isPresent && (state.selBoxId === `etb:${tb.id}` || Boolean(tb._ghostExpanded));
+  return { visible: active, tb, ghost: !isPresent && !active };
+}
+
+function _computeMainRectPct(slide, isPresent = false) {
   const ov = slide.box_overrides?.main_block;
   const dock = slide.annot_dock || "bottom";
-  const hasAnnot = dock !== "none" && (slide.extra_textboxes || []).some((t) => t && (t.id === "data_annot" || t.role === "data_annot"));
+  const annotInfo = _isDataAnnotActiveOnStage(slide, isPresent);
   const topPct = slide.hide_header || (slide.hide_title && slide.hide_subtitle) ? 7.6 : slide.hide_subtitle || slide.hide_title ? 13.0 : 18.2;
-  let def = { x: 3.8, y: topPct, w: 92.4, h: 93.0 - topPct };
-  if (hasAnnot) {
-    const tb = slide.extra_textboxes.find((t) => t && (t.id === "data_annot" || t.role === "data_annot"));
+  const botLimit = annotInfo.ghost ? 91.2 : 93.0;
+  let def = { x: 3.8, y: topPct, w: 92.4, h: botLimit - topPct };
+  if (annotInfo.visible && annotInfo.tb) {
+    const tb = annotInfo.tb;
     if (dock === "bottom") {
       const ay = Number(tb.y) || 76.2;
       def = { x: 3.8, y: topPct, w: 92.4, h: Math.max(28, ay - topPct - 1.6) };
@@ -104,7 +119,7 @@ function _taskStatusBadge(txt) {
   return ["", "var(--text)"];
 }
 
-function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.0, mainHcm = 12.0) {
+function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.0, mainHcm = 12.0, rowSync = null) {
   const { viewBlk, colMap, rowMap, widths, aligns } = viewInfo;
   const headers = (viewBlk.headers || []).slice(0, MAX_SHOW_COLS);
   const ncols = headers.length;
@@ -113,17 +128,27 @@ function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.
   const keyCol = detectKeyCol(headers, rows, viewBlk);
   const charcoal = state.draft?.theme?.mood === "charcoal_executive";
   const scaleF = effDataScale(mainWcm, mainHcm);
-  const denseColFactor = mainWcm < 18 && ncols >= 5 ? 0.88 : mainWcm < 14 && ncols >= 4 ? 0.86 : 1.0;
-  const autoPt = (rows.length > 10 ? 10.2 : rows.length > 7 ? 11.2 : 12.0) * scaleF * denseColFactor;
-  const fontPt = Number(rawBlk.table_font_pt) ? Number(rawBlk.table_font_pt) * Math.max(0.76, scaleF) : autoPt;
-  const rowCountTotal = 1 + rows.length + (rows.length >= 2 && (rawBlk.summary_mode === "sum" || rawBlk.summary_mode === "avg") ? 1 : 0);
+  const hasSummary = rows.length >= 2 && (rawBlk.summary_mode === "sum" || rawBlk.summary_mode === "avg");
+  const hasK3Builtin = variant === "kpi_rank_table" && !rawBlk.hide_builtin_box && !(rawBlk.attachments || rawBlk.att);
+  const fit = fitTablePt(headers, rows, mainWcm, mainHcm, {
+    variant,
+    hasSummary,
+    colWidths: widths,
+    hasBuiltinBox: hasK3Builtin && mainWcm >= ATT_NARROW_W,
+    keyCol,
+  });
+  const syncedAutoPt = !rawBlk.table_font_pt && rowSync?.syncTablePt ? Math.min(fit.pt, rowSync.syncTablePt) : fit.pt;
+  const fontPt = Number(rawBlk.table_font_pt) ? Number(rawBlk.table_font_pt) * Math.max(0.76, scaleF) : syncedAutoPt;
+  const rowCountTotal = (variant === "tbl_two_tier" ? 2 : 1) + rows.length + (hasSummary ? 1 : 0);
   const perRowHcm = mainHcm / Math.max(1, rowCountTotal);
-  const tightHFactor = perRowHcm < 0.78 ? 0.84 : perRowHcm < 0.96 ? 0.92 : 1.0;
-  const px = Math.max(7.5, Math.round(fontPt * tightHFactor * ctx.scalePx * 1.08));
+  const pxRaw = Math.max(7.5, Math.round(fontPt * ctx.scalePx * 1.04));
+  const rowPxBudget = (mainHcm * 28.3465 * ctx.scalePx - 4) / Math.max(1, rowCountTotal);
+  const px = rowPxBudget < pxRaw * 1.24 + 3 ? Math.max(7, Math.floor((rowPxBudget - 3) / 1.22)) : pxRaw;
+  const padVpx = Math.max(0.5, Math.min(6, (rowPxBudget - px * 1.24 - 2.2) / 2));
   // Expand rows generously when comfortable (up to ~1.72cm/row for 4~6 rows, ~1.58cm/row for 2~3 rows) so tables fill cleanly without dead bottom void!
   const maxComfortRowH = rows.length <= 3 ? 1.58 : rows.length <= 6 ? 1.72 : 1.45;
   const fillH = perRowHcm <= maxComfortRowH;
-  const denseCls = perRowHcm < 1.12 || rows.length > 8 ? " is-dense" : perRowHcm < 1.32 ? " is-compact" : "";
+  const denseCls = fit.dense || padVpx <= 1.8 || rows.length > 9 ? " is-dense" : padVpx <= 3.8 ? " is-compact" : "";
   const alignMode = rawBlk.table_align || "auto";
   const isEd = !ctx.isPresent && !ctx.isThumb;
   const canColGeom = COL_GEOM_VARIANTS.has(variant);
@@ -218,7 +243,7 @@ function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.
     const sumHtml = sumRow
       ? `<tr class="is-sum">${sumRow.map((v, ci) => `<td class="${ci > 0 ? "is-num-cell" : ""}" style="text-align:${cellAlign(ci, v)}">${escapeHtml(v)}</td>`).join("")}</tr>`
       : "";
-    return `<div class="ds-tbl-wrap"><table class="ds-tbl is-two-tier${widths ? " is-fixed-cols" : ""}${denseCls}${fillH ? " is-fill-h" : ""}" data-tbl-blk="${blkIdx}" style="font-size:${px}px">${colGroupHtml}<thead><tr>${r1}</tr><tr>${r2}</tr></thead><tbody>${bodyHtml}${sumHtml}</tbody></table></div>`;
+    return `<div class="ds-tbl-wrap"><table class="ds-tbl is-two-tier${widths ? " is-fixed-cols" : ""}${denseCls}${fillH ? " is-fill-h" : ""}" data-tbl-blk="${blkIdx}" style="font-size:${px}px;--tbl-pad-v:${padVpx.toFixed(1)}px">${colGroupHtml}<thead><tr>${r1}</tr><tr>${r2}</tr></thead><tbody>${bodyHtml}${sumHtml}</tbody></table></div>`;
   }
 
   // P5: Task Progress Table
@@ -327,7 +352,7 @@ function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.
         })()
       : "";
 
-  const tblWrap = `<div class="ds-tbl-wrap"><table class="ds-tbl${charcoal ? " is-charcoal" : ""}${widths ? " is-fixed-cols" : ""}${denseCls}${fillH ? " is-fill-h" : ""}" data-tbl-blk="${blkIdx}" style="font-size:${px}px">${colGroupHtml}<thead><tr>${ths}</tr></thead><tbody>${trs}${sumHtml}</tbody></table></div>`;
+  const tblWrap = `<div class="ds-tbl-wrap"><table class="ds-tbl${charcoal ? " is-charcoal" : ""}${widths ? " is-fixed-cols" : ""}${denseCls}${fillH ? " is-fill-h" : ""}" data-tbl-blk="${blkIdx}" style="font-size:${px}px;--tbl-pad-v:${padVpx.toFixed(1)}px">${colGroupHtml}<thead><tr>${ths}</tr></thead><tbody>${trs}${sumHtml}</tbody></table></div>`;
   if (rightAnchorForK3) {
     if (mainWcm < ATT_NARROW_W) {
       const vals = rows.map((r) => toMetricNum(r?.[keyCol])).filter((v) => v !== null);
@@ -348,19 +373,23 @@ function _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainWcm = 30.
   return tblWrap;
 }
 
-function _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainWcm = 30.0, mainHcm = 12.0) {
+function _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainWcm = 30.0, mainHcm = 12.0, rowSync = null) {
   const headers = viewBlk.headers || [];
   const rows = viewBlk.rows || [];
   const scaleF = effDataScale(mainWcm, mainHcm);
-  const narrowColFactor = mainWcm < 17.5 ? 0.88 : 1.0;
+  const keyColForFit = detectKeyCol(headers, rows, viewBlk);
+  const fit = fitTablePt(headers, rows, mainWcm, mainHcm, { variant, keyCol: keyColForFit });
+  const syncedAutoPt = !rawBlk.table_font_pt && rowSync?.syncTablePt ? Math.min(fit.pt, rowSync.syncTablePt) : fit.pt;
   const rowCountTotal = 1 + Math.min(rows.length, 12);
   const perRowHcm = mainHcm / Math.max(1, rowCountTotal);
-  const tightHFactor = perRowHcm < 0.78 ? 0.84 : perRowHcm < 0.96 ? 0.92 : 1.0;
-  const basePt = Number(rawBlk.table_font_pt) ? Number(rawBlk.table_font_pt) * Math.max(0.76, scaleF) : (rows.length > 7 ? 10.8 : 11.8) * scaleF * narrowColFactor * tightHFactor;
-  const px = Math.max(7.5, Math.round(basePt * ctx.scalePx * 1.06));
+  const basePt = Number(rawBlk.table_font_pt) ? Number(rawBlk.table_font_pt) * Math.max(0.76, scaleF) : syncedAutoPt;
+  const pxRaw = Math.max(7.5, Math.round(basePt * ctx.scalePx * 1.04));
+  const rowPxBudget = (mainHcm * 28.3465 * ctx.scalePx - 4) / Math.max(1, rowCountTotal);
+  const px = rowPxBudget < pxRaw * 1.24 + 3 ? Math.max(7, Math.floor((rowPxBudget - 3) / 1.22)) : pxRaw;
+  const padVpx = Math.max(0.5, Math.min(6, (rowPxBudget - px * 1.24 - 2.2) / 2));
   const maxComfortRowH = rows.length <= 3 ? 1.58 : rows.length <= 6 ? 1.72 : 1.45;
   const fillH = perRowHcm <= maxComfortRowH;
-  const denseCls = perRowHcm < 1.12 ? " is-dense" : perRowHcm < 1.32 ? " is-compact" : "";
+  const denseCls = fit.dense || padVpx <= 1.8 ? " is-dense" : padVpx <= 3.8 ? " is-compact" : "";
   const alignMode = rawBlk.table_align || "auto";
   const cellAl = (def) => (alignMode !== "auto" ? alignMode : def);
 
@@ -413,7 +442,7 @@ function _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainWcm = 30.0,
       })
       .join("");
 
-    return `<div class="ds-tbl-wrap"><table class="ds-tbl is-fixed-cols${denseCls}${fillH ? " is-fill-h" : ""}" style="font-size:${px}px">
+    return `<div class="ds-tbl-wrap"><table class="ds-tbl is-fixed-cols${denseCls}${fillH ? " is-fill-h" : ""}" style="font-size:${px}px;--tbl-pad-v:${padVpx.toFixed(1)}px">
       <colgroup><col style="width:10%"/><col style="width:28%"/><col style="width:19%"/><col style="width:19%"/><col style="width:24%"/></colgroup>
       <thead><tr>
         <th class="is-nowrap-th" style="text-align:${cellAl("left")}">名次</th>
@@ -457,7 +486,7 @@ function _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainWcm = 30.0,
     })
     .join("");
 
-  return `<div class="ds-tbl-wrap"><table class="ds-tbl is-fixed-cols${denseCls}${fillH ? " is-fill-h" : ""}" style="font-size:${px}px">
+  return `<div class="ds-tbl-wrap"><table class="ds-tbl is-fixed-cols${denseCls}${fillH ? " is-fill-h" : ""}" style="font-size:${px}px;--tbl-pad-v:${padVpx.toFixed(1)}px">
     <colgroup><col style="width:22%"/><col style="width:19%"/><col style="width:17%"/><col style="width:17%"/><col style="width:25%"/></colgroup>
     <thead><tr>
       <th class="is-nowrap-th" style="text-align:${cellAl("left")}">${escapeHtml(headers[0] || "单位")}</th>
@@ -692,7 +721,7 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
         const w = (v / tot) * (W - padL - 10);
         const col = _seriesColorFor(rawBlk, headers[valCols[si]], si, basePalette);
         if (w > 0) svg += `<rect x="${x.toFixed(1)}" y="${y + 3}" width="${w.toFixed(1)}" height="${rowH - 7}" rx="1.5" fill="${col}"/>`;
-        if (rawBlk.chart_show_labels !== false && rawBlk.show_data_labels !== false && w > 28) {
+        if (resolveChartLabelsOn(rawBlk, "chart_pct_stack", mainWcm, valCols.length, shown.length) && w > 28) {
           svg += `<text x="${(x + w / 2).toFixed(1)}" y="${y + rowH / 2 + 2.5}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${si < 3 ? "#ffffff" : "#1e293b"}">${Math.round((v / tot) * 100)}%</text>`;
         }
         x += w;
@@ -787,6 +816,7 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
     const maxV = allNums.length ? Math.max(...allNums) * 1.08 : 100;
     const span = Math.max(1, maxV - minV);
 
+    const lineShowLbl = resolveChartLabelsOn(rawBlk, "mat_full_line", effChartW, Math.min(6, rows.length), cats.length);
     const seriesSvg = rows
       .slice(0, 6)
       .map((r, ri) => {
@@ -802,7 +832,7 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
           d += `${started ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `;
           started = true;
           pts += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${dotR}" fill="${col}" stroke="#fff" stroke-width="1.2"/>`;
-          if (rawBlk.chart_show_labels !== false && rawBlk.show_data_labels !== false && ri < 2) {
+          if (lineShowLbl && ri < 3) {
             pts += `<text x="${x.toFixed(1)}" y="${(y - 6 * svgScale).toFixed(1)}" text-anchor="middle" font-size="${valFs}" fill="#334155">${escapeHtml(formatCellByNumFmt(n, numFmt))}</text>`;
           }
         });
@@ -844,6 +874,7 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
     }
   });
 
+  const barShowLbl = resolveChartLabelsOn(rawBlk, variant, effChartW, colsUsed.length, shownRows.length);
   const grpW = pw / Math.max(1, shownRows.length);
   const barsSvg = shownRows
     .map((r, ri) => {
@@ -858,6 +889,9 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
           curY -= bh;
           const col = _seriesColorFor(rawBlk, headers[ci], si, basePalette);
           inner += `<rect x="${(gx + (grpW - bw) / 2).toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}"/>`;
+          if (barShowLbl && bh >= valFs + 4) {
+            inner += `<text x="${(gx + grpW / 2).toFixed(1)}" y="${(curY + bh / 2 + valFs * 0.35).toFixed(1)}" text-anchor="middle" font-size="${valFs}" font-weight="600" fill="#ffffff">${escapeHtml(formatCellByNumFmt(r?.[ci] ?? "", numFmt))}</text>`;
+          }
         });
       } else {
         const innerGap = colsUsed.length > 1 ? 4 : 0;
@@ -871,7 +905,7 @@ function _renderChartStyle(rawBlk, viewBlk, variant, mainWcm = 30.0, mainHcm = 1
           const y = padT + ph - bh;
           const col = _seriesColorFor(rawBlk, headers[ci], si, basePalette);
           inner += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="${col}"/>`;
-          if (rawBlk.chart_show_labels !== false && rawBlk.show_data_labels !== false && colsUsed.length <= 2) {
+          if (barShowLbl) {
             inner += `<text x="${(x + bw / 2).toFixed(1)}" y="${Math.max(valFs + 2, y - 4 * svgScale).toFixed(1)}" text-anchor="middle" font-size="${valFs}" font-weight="600" fill="#334155">${escapeHtml(formatCellByNumFmt(r?.[ci] ?? "", numFmt))}</text>`;
           }
         });
@@ -928,9 +962,9 @@ function _renderSingleBlockHtml(rawBlk, blkIdx, variant, ctx, boxWcm = 30.0, box
 
   let coreHtml = "";
   if (INLINE_TABLE_VARIANTS.has(variant)) {
-    coreHtml = _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainSize.w, mainSize.h);
+    coreHtml = _renderTableStyle(rawBlk, viewInfo, blkIdx, variant, ctx, mainSize.w, mainSize.h, rowSync);
   } else if (variant === "kpi_delta_rank" || variant === "prog_status_light") {
-    coreHtml = _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainSize.w, mainSize.h);
+    coreHtml = _renderDerivedTableStyle(rawBlk, viewBlk, variant, ctx, mainSize.w, mainSize.h, rowSync);
   } else if (["kpi_cards", "kpi_hero_rank", "kpi_capsule_rank", "prog_bars_card", "prog_donut_split", "prog_target_bar", "prog_kanban"].includes(variant)) {
     coreHtml = _renderKpiOrProgressStyle(rawBlk, viewBlk, variant, mainSize.w, mainSize.h, ctx);
   } else {
@@ -1058,7 +1092,7 @@ export function renderDataStageHtml(slide, ctx) {
   if (!hasData) {
     parts.push(isPresent ? "" : _renderOnboardingHtml());
   } else {
-    const mainRect = _computeMainRectPct(slide);
+    const mainRect = _computeMainRectPct(slide, isPresent);
     const mainWcm = (mainRect.w / 100) * SLIDE_W_CM;
     const mainHcm = (mainRect.h / 100) * SLIDE_H_CM;
     const previewStyle = !isPresent ? state.previewStyle : null;
@@ -1067,14 +1101,24 @@ export function renderDataStageHtml(slide, ctx) {
     if (isMultiBlockSlide(slide)) {
       const n = Math.min(4, blocks.length);
       const lay = resolveSplitLayout(slide, n);
-      const ratios = getSplitRatios(slide, n);
+      const ratios = getSplitRatios(slide, n, mainWcm, mainHcm);
+      const gridRowRatios = lay === "grid_4" ? getGridRowRatios(slide, n, mainWcm, mainHcm, ratios) : [1.0];
       const activeIdx = Math.max(0, Math.min(n - 1, Number(state.activeSubBlockIdx) || 0));
-      const gridCss = buildMultiGridStyle(slide, n);
+      const gridCss = buildMultiGridStyle(slide, n, mainWcm, mainHcm);
       const subBlocks = blocks.slice(0, n);
       const subMeta = subBlocks.map((blk, bi) => {
         const v = bi === activeIdx && previewStyle ? previewStyle : blk.variant || "tbl_three_line";
-        const subWcm = lay === "split_h" || lay === "grid_4" ? mainWcm * ratios[bi % 2] : lay === "row_3" ? mainWcm * ratios[bi] : mainWcm;
-        const subHcm = lay === "stack_v" ? mainHcm * ratios[bi] : lay === "grid_4" ? mainHcm * 0.5 : mainHcm;
+        const subWcm = lay === "split_h" || lay === "grid_4" ? (mainWcm - 0.52) * ratios[bi % 2] : lay === "row_3" ? (mainWcm - 0.88) * ratios[bi] : mainWcm;
+        const rawSubHcm =
+          lay === "stack_v"
+            ? (mainHcm - 0.44) * ratios[bi]
+            : lay === "grid_4"
+              ? (mainHcm - 0.42) * (gridRowRatios[Math.floor(bi / 2)] ?? 0.5)
+              : mainHcm;
+        // Account for actual fixed CSS sub-block header + card border/padding overhead (~32px) at current stage scalePx
+        const hasSubHdr = Boolean(!isPresent || blk.subtitle);
+        const overheadCm = hasSubHdr ? 32 / (28.3465 * Math.max(0.45, scalePx)) : 8 / (28.3465 * Math.max(0.45, scalePx));
+        const subHcm = Math.max(1.5, rawSubHcm - overheadCm);
         const frozenMap =
           state.editingCellFrozenMap && state.editingCellFrozenMap.blockIdx === bi ? state.editingCellFrozenMap.rowMap : null;
         const { viewBlk } = buildColView(blk, { frozenRowMap: frozenMap });
@@ -1100,6 +1144,14 @@ export function renderDataStageHtml(slide, ctx) {
         }
       });
 
+      const rowHasTitleByIdx = {};
+      rowGroups.forEach((grp) => {
+        const anyTitle = grp.some((idx) => Boolean(subBlocks[idx]?.subtitle));
+        grp.forEach((idx) => {
+          rowHasTitleByIdx[idx] = anyTitle;
+        });
+      });
+
       mainInner = `<div class="ds-multi-grid lay-${escapeHtml(lay)}" style="${gridCss}">
         ${subBlocks
           .map((blk, bi) => {
@@ -1115,14 +1167,16 @@ export function renderDataStageHtml(slide, ctx) {
               blk.subtitle && slide.subtitle && blk.subtitle === slide.subtitle && blk.subtitle.length > 16
                 ? blk.data_source?.label || `数据块 ${bi + 1}`
                 : blk.subtitle;
+            const showHdrBar = Boolean(cleanBlkTitle || liveBadge || hidTag || quickAttBtn);
+            const spacerHdr = !showHdrBar && rowHasTitleByIdx[bi] ? `<div class="ds-sub-hdr" style="visibility:hidden;border-left-color:transparent"><span>&nbsp;</span></div>` : "";
             return `<div class="ds-sub-card${!isPresent && bi === activeIdx ? " is-active-sub" : ""}${blk.hide_frame ? " is-frameless" : ""}" data-sub-idx="${bi}">
               ${
-                cleanBlkTitle || liveBadge || hidTag || quickAttBtn
+                showHdrBar
                   ? `<div class="ds-sub-hdr">
                       <span class="ds-sub-ttl" ${!isPresent ? `contenteditable="true" data-sub-ttl="${bi}"` : ""}>${escapeHtml(cleanBlkTitle || `子表 ${bi + 1}`)}</span>
                       <span class="sp"></span>${hidTag}${liveBadge}${quickAttBtn}
                     </div>`
-                  : ""
+                  : spacerHdr
               }
               <div class="ds-sub-body">${_renderSingleBlockHtml(blk, bi, v, ctx, subWcm, subHcm, rowSyncByIdx[bi] || null)}</div>
             </div>`;
@@ -1152,9 +1206,12 @@ export function renderDataStageHtml(slide, ctx) {
     }
   }
 
-  // Extra textboxes (including dockable / user_moved 1:1 data_annot)
+  // Extra textboxes (zero-footprint ghost entry when slide-level data_annot is empty)
+  const annotStageInfo = _isDataAnnotActiveOnStage(slide, isPresent);
   const typo = getGlobalTypo(state.draft);
   (slide.extra_textboxes || []).forEach((tb) => {
+    const isAnnot = tb.id === "data_annot" || tb.role === "data_annot";
+    if (isAnnot && !annotStageInfo.visible) return;
     const px = Math.max(10, Math.round((Number(tb.font_pt) || 12.5) * scalePx * 1.15));
     const effStyle = tb.frameless ? "transparent" : tb.style || "card";
     const stCls = effStyle === "tint" ? "etb-tint" : effStyle === "accent_bar" ? "etb-accent" : effStyle === "transparent" ? "etb-trans" : "etb-card";
@@ -1163,7 +1220,6 @@ export function renderDataStageHtml(slide, ctx) {
     const aln = tb.align || "left";
     const exemptInd = effStyle === "transparent" || aln === "center" || aln === "right";
     const indStyle = !exemptInd && typo.first_line_indent_em ? `text-indent:${typo.first_line_indent_em}em;` : "";
-    const isAnnot = tb.id === "data_annot" || tb.role === "data_annot";
     parts.push(
       buildInteractiveBoxHtml({
         id: `etb:${tb.id}`,
@@ -1173,11 +1229,18 @@ export function renderDataStageHtml(slide, ctx) {
         extraClass: `ibox-etb ${stCls}`,
         innerHtml: `<div class="etb-inner" style="text-align:${aln}">
           ${tHtml || !isPresent ? `<div class="etb-ttl" contenteditable="${!isPresent}" data-rich-field="etb:${escapeHtml(tb.id)}:title_html" data-base-pt="${tb.font_pt || 12.5}" data-placeholder="小标题…" style="font-size:${px}px">${tHtml}</div>` : ""}
-          <div class="etb-body" contenteditable="${!isPresent}" data-rich-field="etb:${escapeHtml(tb.id)}:text_html" data-base-pt="${tb.font_pt || 12.5}" data-placeholder="点击直接输入解读内容…" style="font-size:${px}px;line-height:${typo.line_spacing};${indStyle}">${bHtml}</div>
+          <div class="etb-body" contenteditable="${!isPresent}" data-rich-field="etb:${escapeHtml(tb.id)}:text_html" data-base-pt="${tb.font_pt || 12.5}" data-placeholder="点击直接输入整页数据解读与行动建议（留空不占位、不导出）…" style="font-size:${px}px;line-height:${typo.line_spacing};${indStyle}">${bHtml}</div>
         </div>`,
       })
     );
   });
+
+  if (hasData && !isPresent && annotStageInfo.ghost) {
+    const anyBlkNote = blocks.some((b) => Boolean(extractAttFlags(b)?.side || extractAttFlags(b)?.points));
+    parts.push(
+      `<button type="button" class="ds-annot-ghost-btn" data-expand-annot-ghost="1" title="点击展开整页数据解读框；留空时不占主区空间、导出时也不出现">＋ 添加整页数据解读${anyBlkNote ? "（子表已有说明栏，可不填）" : "（留空不占位 · 不导出）"}</button>`
+    );
+  }
 
   return parts.join("");
 }

@@ -153,9 +153,10 @@ export function createBlankDataSlide(prefill = null) {
     extra_textboxes: [
       {
         id: "data_annot",
+        role: "data_annot",
         x: 3.8, y: 76.2, w: 92.4, h: 16.5,
         title: "核心数据解读：",
-        text: prefill?.annotText || "点击此处直接补充关键结论与改善行动（若本页只需纯图表，可点击右侧「解读框：无」一键移除释放空间）。",
+        text: prefill?.annotText || "",
         font_pt: 12.5, align: "left", valign: "top", style: "accent_bar",
       },
     ],

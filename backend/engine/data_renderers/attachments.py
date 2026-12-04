@@ -10,6 +10,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pptx.enum.text import MSO_ANCHOR
 
+from backend.engine.data_renderers.layout_math import (
+    fit_restrained_side_pt,
+    fit_table_pt,
+    pick_horizontal_points_grid,
+)
 from backend.engine.primitives import (
     add_auto_pill,
     add_rect,
@@ -118,35 +123,254 @@ def extract_att_flags(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return flags
 
 
+_VARIANT_SHOWN_FACTS = {
+    "kpi_cards": ("avg", "count"),
+    "kpi_hero_rank": ("avg", "count"),
+    "kpi_rank_table": ("avg", "count"),
+    "prog_bars_card": ("avg", "hit"),
+    "prog_donut_split": ("count", "total", "share"),
+    "prog_status_light": ("hit",),
+}
+_SUMMARY_ROW_RE = re.compile(r"^(合计|总计|小计|平均|均值|汇总|total|sum|avg)", re.IGNORECASE)
+_STATUS_DONE_RE = re.compile(r"(已完成|已闭环|已达成|完成|达标|关闭|已关闭|done|completed)", re.IGNORECASE)
+_STATUS_RISK_RE = re.compile(r"(延期|逾期|滞后|暂停|预警|阻塞|风险|未完成|risk|delayed|blocked)", re.IGNORECASE)
+_STATUS_ACT_RE = re.compile(r"(进行中|推进中|稳步推进|处理中|in progress|active)", re.IGNORECASE)
+
+
+def _fmt_metric_val(n: float, suf: str = "") -> str:
+    if abs(n) >= 10000 and not suf:
+        return f"{n / 10000.0:.1f}万"
+    if abs(n - round(n)) < 1e-6:
+        return f"{int(round(n))}{suf}"
+    return f"{fmt_num(n, 1)}{suf}"
+
+
 def _compute_auto_facts(
     headers: List[str],
     rows: List[List[str]],
     key_col: int,
     is_pct: bool,
     lower_better: bool,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    if len(headers) < 2 or not rows:
-        return {"kpis": [], "best": "", "worst": "", "avg": "", "key": ""}
-    pairs = [(str(r[0] if r else ""), to_num(r[key_col] if key_col < len(r) else "")) for r in rows]
-    valid = [(n, v) for n, v in pairs if v is not None]
-    suf = "%" if is_pct else ""
-    kname = str(headers[key_col] if key_col < len(headers) else "核心指标").replace("\n", " ")
-    if not valid:
-        return {"kpis": [], "best": "", "worst": "", "avg": "", "key": kname}
-    ordered = sorted(valid, key=lambda x: x[1], reverse=not lower_better)
-    avg_v = sum(v for _, v in valid) / len(valid)
-    kpis = [
-        {"label": f"平均{kname}", "value": f"{fmt_num(avg_v, 1)}{suf}"},
-        {"label": "标杆表现", "value": f"{ordered[0][0]} {fmt_num(ordered[0][1], 1)}{suf}"},
-        {"label": "重点关注", "value": f"{ordered[-1][0]} {fmt_num(ordered[-1][1], 1)}{suf}"},
-        {"label": "统计项数", "value": f"{len(valid)} 项"},
+    """General-purpose 3-profile data fact generator (text_status / rate_or_target / absolute_metric)."""
+    rws = [r for r in (rows or []) if r and not _SUMMARY_ROW_RE.match(str(r[0] or "").strip())]
+    if len(headers) < 2 or not rws:
+        return {
+            "profile": "empty",
+            "kpis": [],
+            "kpi_shown_keys": [],
+            "pool": {},
+            "pool_order": [],
+            "hero": None,
+            "hero_key": "",
+            "alert_key": "",
+            "best": "",
+            "worst": "",
+            "avg": "",
+            "key": "",
+        }
+    kname = str(headers[key_col] if key_col < len(headers) else "核心指标").replace("\n", " ").strip()
+    valid = [
+        (str(r[0]).replace("\n", " "), to_num(r[key_col] if key_col < len(r) else ""))
+        for r in rws
     ]
+    valid = [(n, v) for n, v in valid if v is not None]
+
+    # Profile 1: Pure text / status schedule table
+    if not valid:
+        done_items, risk_items, act_items = [], [], []
+        for r in rws:
+            nm = str(r[0]).replace("\n", " ")
+            txt = " ".join(str(c or "") for c in r[1:])
+            if _STATUS_RISK_RE.search(txt):
+                risk_items.append(nm)
+            elif _STATUS_DONE_RE.search(txt):
+                done_items.append(nm)
+            elif _STATUS_ACT_RE.search(txt):
+                act_items.append(nm)
+        n = len(rws)
+        risk_names = "、".join(risk_items[:3]) + (" 等" if len(risk_items) > 3 else "")
+        pool = {
+            "done_rate": f"已完成进度：{len(done_items)}/{n} 项（{round(len(done_items) / n * 100)}%）。" if done_items else "",
+            "risk": f"风险/滞后项：{len(risk_items)} 项（{risk_names}）需优先跟进。" if risk_items else "",
+            "active": f"稳步推进中：{len(act_items)} 项按计划执行。" if act_items else "",
+            "count": f"共跟踪 {n} 个核心事项。",
+        }
+        return {
+            "profile": "text_status",
+            "kpis": [
+                {"label": "跟踪事项", "value": f"{n} 项"},
+                {"label": "已完成", "value": f"{len(done_items)} 项"},
+                {"label": "推进中", "value": f"{len(act_items)} 项"},
+                {"label": "风险关注", "value": f"{len(risk_items)} 项"},
+            ],
+            "kpi_shown_keys": ["count", "done_rate", "active", "risk"],
+            "pool": pool,
+            "pool_order": ["done_rate", "risk", "active", "count"],
+            "hero": {"value": f"{len(done_items)}/{n}", "label": "已完成事项"} if done_items else {"value": f"{n} 项", "label": "统计总项"},
+            "hero_key": "done_rate" if done_items else "count",
+            "alert_key": "risk" if risk_items else "active",
+            "best": pool["done_rate"] or pool["count"],
+            "worst": pool["risk"] or pool["active"] or pool["count"],
+            "avg": f"{round(len(done_items) / n * 100)}%" if done_items else f"{n} 项",
+            "key": kname,
+        }
+
+    suf = "%" if is_pct else ""
+    ordered = sorted(valid, key=lambda x: x[1], reverse=not lower_better)
+    total_v = sum(v for _, v in valid)
+    avg_v = total_v / len(valid)
+    max_abs = max(abs(v) for _, v in valid)
+    better = [(n, v) for n, v in valid if (v < avg_v if lower_better else v > avg_v)]
+    spread = abs(ordered[0][1] - ordered[-1][1])
+
+    def _names(arr):
+        return "、".join(x[0] for x in arr[:3]) + (" 等" if len(arr) > 3 else "")
+
+    raw_tgt = to_num((cfg or {}).get("target_value"))
+    explicit_tgt = raw_tgt if (raw_tgt is not None and raw_tgt > 0) else None
+    is_score = bool(re.search(r"分|score|rating", kname, re.IGNORECASE)) and max_abs <= 120
+    is_rate_or_target = is_pct or is_score or (explicit_tgt is not None)
+
+    if is_rate_or_target:
+        tgt = explicit_tgt if explicit_tgt is not None else (90.0 if (is_pct and max_abs <= 120) else None)
+        hit_cnt = (
+            sum(1 for _, v in valid if (v <= tgt if lower_better else v >= tgt))
+            if tgt is not None
+            else None
+        )
+        pool = {
+            "best": f"标杆表现：{ordered[0][0]}（{_fmt_metric_val(ordered[0][1], suf)}）。",
+            "worst": f"末位跟进：{ordered[-1][0]}（{_fmt_metric_val(ordered[-1][1], suf)}）。",
+            "above": f"{'优于' if lower_better else '高于'}均值：{len(better)} 项（{_names(better)}）。" if better else "",
+            "hit": f"达到目标 {_fmt_metric_val(tgt, suf)}：{hit_cnt}/{len(valid)} 项。" if hit_cnt is not None else "",
+            "spread": f"首末差距：{_fmt_metric_val(spread)}{' 个百分点' if is_pct else ''}。" if len(valid) >= 2 else "",
+            "count": f"统计项数：共 {len(valid)} 项。",
+        }
+        avg_lbl = f"{kname}均值" if re.match(r"^(\d{1,2}\s*月份?|Q[1-4]|第.季度|\d{4}\s*年?.*)$", kname, re.IGNORECASE) else f"平均{kname}"
+        return {
+            "profile": "rate_or_target",
+            "kpis": [
+                {"label": avg_lbl, "value": _fmt_metric_val(avg_v, suf)},
+                {"label": "标杆表现", "value": f"{ordered[0][0]} {_fmt_metric_val(ordered[0][1], suf)}"},
+                {"label": "重点关注", "value": f"{ordered[-1][0]} {_fmt_metric_val(ordered[-1][1], suf)}"},
+                {"label": "统计项数", "value": f"{len(valid)} 项"},
+            ],
+            "kpi_shown_keys": ["avg", "best", "worst", "count"],
+            "pool": pool,
+            "pool_order": ["best", "worst", "above", "hit", "spread", "count"],
+            "hero": {"value": _fmt_metric_val(avg_v, suf), "label": avg_lbl},
+            "hero_key": "avg",
+            "alert_key": "worst",
+            "best": pool["best"],
+            "worst": pool["worst"],
+            "avg": _fmt_metric_val(avg_v, suf),
+            "key": kname,
+        }
+
+    # Profile 3: Absolute financial / volume / quantity metric
+    all_non_neg = all(v >= 0 for _, v in valid)
+    top_share = round((ordered[0][1] / total_v) * 100.0, 1) if (all_non_neg and total_v > 0) else None
+    pool = {
+        "best": f"领跑项：{ordered[0][0]}（{_fmt_metric_val(ordered[0][1])}）。",
+        "share": f"头部集中度：{ordered[0][0]} 占总量 {top_share}%。" if (top_share is not None and len(valid) >= 2) else "",
+        "above": f"{'优于' if lower_better else '高于'}均值：{len(better)} 项（{_names(better)}）。" if better else "",
+        "worst": f"末位项：{ordered[-1][0]}（{_fmt_metric_val(ordered[-1][1])}）。",
+        "spread": f"首末相差：{_fmt_metric_val(spread)}。" if len(valid) >= 2 else "",
+        "total": f"合计{kname}：{_fmt_metric_val(total_v)}（均值 {_fmt_metric_val(avg_v)}）。",
+        "count": f"统计项数：共 {len(valid)} 项。",
+    }
+    return {
+        "profile": "absolute_metric",
+        "kpis": [
+            {"label": f"合计{kname}", "value": _fmt_metric_val(total_v)},
+            {"label": f"平均{kname}", "value": _fmt_metric_val(avg_v)},
+            {"label": "领跑表现", "value": f"{ordered[0][0]} {_fmt_metric_val(ordered[0][1])}"},
+            {"label": "统计项数", "value": f"{len(valid)} 项"},
+        ],
+        "kpi_shown_keys": ["total", "avg", "best", "count"],
+        "pool": pool,
+        "pool_order": ["best", "share", "above", "worst", "spread", "total", "count"],
+        "hero": {"value": _fmt_metric_val(total_v), "label": f"合计{kname}"},
+        "hero_key": "total",
+        "alert_key": "worst",
+        "best": pool["best"],
+        "worst": pool["worst"],
+        "avg": _fmt_metric_val(avg_v),
+        "key": kname,
+    }
+
+
+def _resolve_attachment_content(
+    cfg: Dict[str, Any],
+    flags: Dict[str, Any],
+    facts: Dict[str, Any],
+    variant: str = "",
+) -> Dict[str, Any]:
+    """Deduplicated content resolver matching frontend resolveAttachmentContent 1:1."""
+    shown = set(_VARIANT_SHOWN_FACTS.get(str(variant or ""), ()))
+    user_kpis = [k for k in (cfg.get("kpis") or []) if isinstance(k, dict) and (k.get("label") or k.get("value"))][:4]
+    kpis = (user_kpis or facts.get("kpis") or []) if flags.get("kpi") else []
+    if flags.get("kpi") and not user_kpis:
+        shown.update(facts.get("kpi_shown_keys") or [])
+
+    custom_alert = clean_placeholder_text(cfg.get("alert_text"))
+    pool = facts.get("pool") or {}
+    auto_alert_key = facts.get("alert_key") if pool.get(facts.get("alert_key")) else "worst"
+    alert_txt = (custom_alert or pool.get(auto_alert_key) or facts.get("worst") or "") if flags.get("alert") else ""
+    if flags.get("alert") and not custom_alert and auto_alert_key:
+        shown.add(auto_alert_key)
+
+    order = [k for k in (facts.get("pool_order") or []) if pool.get(k)]
+
+    def _take(n: int) -> List[str]:
+        out: List[str] = []
+        for k in order:
+            if len(out) >= n:
+                break
+            if k in shown:
+                continue
+            out.append(pool[k])
+            shown.add(k)
+        if not out and order:
+            fb = next((k for k in order if k in ("spread", "above", "share", "hit")), order[0])
+            if pool.get(fb):
+                out.append(pool[fb])
+        return out
+
+    custom_body = clean_placeholder_text(cfg.get("side_text"))
+    user_pts = [str(p).strip() for p in (cfg.get("points") or []) if str(p or "").strip()][:4]
+    hero_obj = None
+    side_lines: List[str] = []
+    if flags.get("side"):
+        if custom_body:
+            side_lines = [ln.strip() for ln in custom_body.splitlines() if ln.strip()]
+        else:
+            hk = facts.get("hero_key")
+            if facts.get("hero") and hk and hk not in shown:
+                hero_obj = facts["hero"]
+                shown.add(hk)
+            side_take_n = 1 if (flags.get("points") and not user_pts) else (2 if hero_obj else 3)
+            side_lines = _take(side_take_n)
+
+    side_inline_txt = (
+        custom_body
+        if custom_body
+        else " ".join([f"{hero_obj['label']} {hero_obj['value']}" if hero_obj else "", *side_lines]).strip()
+    )
+    side_body_txt = custom_body or "\n".join(side_lines)
+
+    pts = (user_pts or _take(3)) if flags.get("points") else []
     return {
         "kpis": kpis,
-        "best": f"标杆表现：{ordered[0][0]}（{fmt_num(ordered[0][1], 1)}{suf}）。",
-        "worst": f"末位跟进：{ordered[-1][0]}（{fmt_num(ordered[-1][1], 1)}{suf}）。",
-        "avg": f"{fmt_num(avg_v, 1)}{suf}",
-        "key": kname,
+        "alert_txt": alert_txt,
+        "pts": pts,
+        "custom_body": custom_body,
+        "side_inline_txt": side_inline_txt,
+        "side_body_txt": side_body_txt,
+        "hero_obj": hero_obj,
+        "has_hero": bool(hero_obj),
     }
 
 
@@ -157,8 +381,7 @@ def compute_row_band_sync(
     if len(row_items) < 2:
         return None
 
-    inspected: List[Dict[str, Any]] = []
-    for it in row_items:
+    def _inspect_one(it: Dict[str, Any], force_auto_bottom: bool = False) -> Dict[str, Any]:
         cfg = it["cfg"]
         _, _, w, h0 = it["rect_cm"]
         headers = it["headers"]
@@ -169,86 +392,161 @@ def compute_row_band_sync(
         scale_f = it["scale_f"]
         variant = str(cfg.get("variant") or "tbl_three_line")
         is_nat_tbl = variant in _TABLE_CONTENT_HEIGHT_VARIANTS
+        has_summary = len(rows) >= 2 and str(cfg.get("summary_mode") or "").lower() in ("sum", "avg")
         flags = extract_att_flags(cfg)
         if not flags:
-            inspected.append({"has_bottom_band": False, "is_full_height": not is_nat_tbl, "H": h0})
-            continue
+            tbl_fit = fit_table_pt(headers, rows, w, h0, variant=variant, has_summary=has_summary, key_col=key_col) if (is_nat_tbl and not cfg.get("table_font_pt")) else None
+            return {
+                "has_bottom_band": False,
+                "is_full_height": not is_nat_tbl,
+                "H": h0,
+                "kpi_h": 0.0,
+                "alert_top_h": 0.0,
+                "alert_bot_h": 0.0,
+                "auto_docked_bottom": False,
+                "auto_side_right": False,
+                "side_body_pt": None,
+                "fit_tbl_pt": float(tbl_fit["pt"]) if tbl_fit else None,
+            }
 
         h = h0
-        facts = _compute_auto_facts(headers, rows, key_col, is_pct, lower_b)
+        facts = _compute_auto_facts(headers, rows, key_col, is_pct, lower_b, cfg=cfg)
+        resolved = _resolve_attachment_content(cfg, flags, facts, variant)
+        kpi_h = 0.0
         if flags["kpi"]:
-            kh = min(ATT_KPI_H, h * 0.24) if h < 6.8 else min(ATT_KPI_H, max(1.42, h * 0.19))
-            h -= kh + ATT_GAP_V
-        alert_txt = clean_placeholder_text(cfg.get("alert_text")) or facts["worst"]
+            kpi_h = min(ATT_KPI_H, h * 0.24) if h < 6.8 else min(ATT_KPI_H, max(1.42, h * 0.19))
+            h -= kpi_h + ATT_GAP_V
+        alert_txt = resolved["alert_txt"]
+        alert_top_h = 0.0
+        alert_bot_h = 0.0
         has_bottom_alert = bool(flags["alert"] and alert_txt and flags["alert_pos"] != "top")
         if flags["alert"] and alert_txt:
             ah = min(ATT_ALERT_H, max(0.88, h * 0.14))
+            if flags["alert_pos"] == "top":
+                alert_top_h = ah
+            else:
+                alert_bot_h = ah
             h -= ah + ATT_GAP_V
 
-        if not (flags["side"] or flags["points"]) or has_bottom_alert:
-            inspected.append({"has_bottom_band": False, "is_full_height": not is_nat_tbl, "H": h0})
-            continue
+        if not (flags["side"] or flags["points"]):
+            tbl_fit = fit_table_pt(headers, rows, w, h, variant=variant, has_summary=has_summary, key_col=key_col) if (is_nat_tbl and not cfg.get("table_font_pt")) else None
+            return {
+                "has_bottom_band": False,
+                "is_full_height": not is_nat_tbl,
+                "H": h0,
+                "kpi_h": kpi_h,
+                "alert_top_h": alert_top_h,
+                "alert_bot_h": alert_bot_h,
+                "auto_docked_bottom": False,
+                "auto_side_right": False,
+                "side_body_pt": None,
+                "fit_tbl_pt": float(tbl_fit["pt"]) if tbl_fit else None,
+            }
 
         min_main_w = estimate_min_main_w_cm(variant, len(headers))
         req_pos = flags["side_pos"]
         if req_pos == "auto":
-            can_fit_side = (w - max(4.0, w * 0.26) - ATT_GAP_H) >= min_main_w
-            eff_pos = "right" if can_fit_side else "bottom"
+            if force_auto_bottom:
+                eff_pos = "bottom"
+            else:
+                can_fit_side = (w - max(4.0, w * 0.26) - ATT_GAP_H) >= min_main_w
+                eff_pos = "right" if can_fit_side else "bottom"
         elif req_pos in ("left", "right") and w < 8.6:
             eff_pos = "bottom"
         else:
             eff_pos = req_pos
 
-        if eff_pos != "bottom":
-            inspected.append({"has_bottom_band": False, "is_full_height": not is_nat_tbl, "H": h0})
-            continue
+        is_auto = req_pos == "auto"
+        side_inline_txt = resolved["side_inline_txt"]
+        side_body_txt = resolved["side_body_txt"]
+        pts = resolved["pts"]
 
-        skip_hero_avg = bool(flags["kpi"])
-        custom_body = clean_placeholder_text(cfg.get("side_text"))
-        inline_parts = (
-            [custom_body]
-            if custom_body
-            else [p for p in (f"平均{facts['key']} {facts['avg']}" if (facts["avg"] and not skip_hero_avg) else "", facts["best"], facts["worst"]) if p]
-        )
-        side_inline_txt = " ".join(inline_parts)
+        if eff_pos in ("left", "right"):
+            txt_len = len(side_body_txt)
+            desired_ratio = 0.31 if txt_len > 75 else (0.25 if txt_len < 36 else 0.28)
+            max_sw = w * desired_ratio
+            room_after_min = w - min_main_w - ATT_GAP_H
+            sw = max_sw if room_after_min >= max_sw else max(3.5, min(max_sw, max(w * 0.24, room_after_min)))
+            main_w = max(3.0, w - sw - ATT_GAP_H)
+            side_body_pt = fit_restrained_side_pt(side_body_txt, max(2.0, sw - 0.72), max(1.2, h - 1.1 - (1.48 if resolved["has_hero"] else 0.0)), 10.8 * scale_f) if flags["side"] else None
+            tbl_fit = fit_table_pt(headers, rows, main_w, h, variant=variant, has_summary=has_summary, key_col=key_col) if (is_nat_tbl and not cfg.get("table_font_pt")) else None
+            return {
+                "has_bottom_band": False,
+                "is_full_height": not is_nat_tbl,
+                "H": h0,
+                "kpi_h": kpi_h,
+                "alert_top_h": alert_top_h,
+                "alert_bot_h": alert_bot_h,
+                "auto_docked_bottom": False,
+                "auto_side_right": is_auto and eff_pos == "right",
+                "side_body_pt": side_body_pt,
+                "fit_tbl_pt": float(tbl_fit["pt"]) if tbl_fit else None,
+            }
+
         is_spacious_v = h0 >= 9.0
         band_font_pt = 12.2 * max(0.86, scale_f) if is_spacious_v else 10.6 * scale_f
         bh = 2.15 if is_spacious_v else 1.38
-        sw_b = (w - 0.26) * 0.5 if flags["points"] else w
-        txt_w_b = max(2.6, sw_b - (3.20 if is_spacious_v else 2.65))
+        sw_b = (w - 0.26) * 0.44 if flags["points"] else w
+        txt_w_b = max(2.6, sw_b - (3.55 if is_spacious_v else 2.95))
         if flags["side"]:
             txt_w = max(2.6, sw_b - 2.85)
             txt_h = estimate_text_height_cm(side_inline_txt, txt_w, band_font_pt, 1.44 if is_spacious_v else 1.38)
             bh = max(2.10 if is_spacious_v else 1.30, txt_h + (0.92 if is_spacious_v else 0.72))
         if flags["points"]:
-            pts_need = max(bh, min(2.8, h * 0.34)) if flags["side"] else min(2.1, max(1.35, h * 0.22))
-            bh = max(bh, pts_need)
+            pts_area_w = (w - sw_b - 0.26) if flags["side"] else w
+            pg = pick_horizontal_points_grid(pts, pts_area_w, 10.4 * max(0.86, scale_f), 0.20)
+            bh = max(bh, max(1.55 if is_spacious_v else 1.25, pg["total_h"] + 0.12))
         bh = min(bh, max(2.25, h * 0.44))
         body_pt = fit_band_font_pt(side_inline_txt, txt_w_b, bh, is_spacious_v) if flags["side"] else None
-        inspected.append(
-            {
-                "has_bottom_band": True,
-                "is_full_height": True,
-                "bh": bh,
-                "body_pt": body_pt,
-                "has_side": bool(flags["side"]),
-                "side_inline_txt": side_inline_txt,
-                "txt_w_b": txt_w_b,
-                "is_spacious_v": is_spacious_v,
-                "avail_h": h,
-                "H": h0,
-            }
-        )
+        main_h = max(2.0, h - bh - 0.44)
+        tbl_fit = fit_table_pt(headers, rows, w, main_h, variant=variant, has_summary=has_summary, key_col=key_col) if (is_nat_tbl and not cfg.get("table_font_pt")) else None
+        return {
+            "has_bottom_band": (eff_pos == "bottom" and not has_bottom_alert),
+            "is_full_height": True,
+            "bh": bh,
+            "body_pt": body_pt,
+            "has_side": bool(flags["side"]),
+            "side_inline_txt": side_inline_txt,
+            "txt_w_b": txt_w_b,
+            "is_spacious_v": is_spacious_v,
+            "avail_h": h,
+            "H": h0,
+            "kpi_h": kpi_h,
+            "alert_top_h": alert_top_h,
+            "alert_bot_h": alert_bot_h,
+            "auto_docked_bottom": is_auto and eff_pos == "bottom",
+            "auto_side_right": False,
+            "side_body_pt": None,
+            "fit_tbl_pt": float(tbl_fit["pt"]) if tbl_fit else None,
+        }
+
+    inspected = [_inspect_one(it, False) for it in row_items]
+    force_auto_bottom = any(x["auto_docked_bottom"] for x in inspected) and any(x["auto_side_right"] for x in inspected)
+    if force_auto_bottom:
+        inspected = [_inspect_one(it, True) for it in row_items]
+
+    kpi_hs = [x["kpi_h"] for x in inspected if x["kpi_h"] > 0]
+    sync_kpi_h = max(kpi_hs) if len(kpi_hs) >= 2 else None
+    a_top_hs = [x["alert_top_h"] for x in inspected if x["alert_top_h"] > 0]
+    sync_alert_top_h = max(a_top_hs) if len(a_top_hs) >= 2 else None
+    a_bot_hs = [x["alert_bot_h"] for x in inspected if x["alert_bot_h"] > 0]
+    sync_alert_bot_h = max(a_bot_hs) if len(a_bot_hs) >= 2 else None
+    side_pts = [x["side_body_pt"] for x in inspected if x["side_body_pt"] is not None]
+    sync_side_pt = min(side_pts) if len(side_pts) >= 2 else None
+    tbl_pts = [x["fit_tbl_pt"] for x in inspected if x["fit_tbl_pt"] is not None]
+    sync_table_pt = min(tbl_pts) if (len(tbl_pts) >= 2 and max(tbl_pts) - min(tbl_pts) <= 1.5) else None
 
     bottom_items = [x for x in inspected if x["has_bottom_band"]]
-    if not bottom_items:
-        return None
-
     min_h = min(x["H"] for x in inspected)
     is_spacious_row = min_h >= 9.0
     sync_bottom_breath = min(0.42, min_h * 0.032) if is_spacious_row else 0.0
 
+    align_bottom = False
+    sync_band_h = None
+    sync_body_pt = None
+
     if len(bottom_items) >= 2:
+        align_bottom = True
         side_items = [x for x in bottom_items if x["has_side"] and x["body_pt"]]
         sync_body_pt = max(9.5, min(x["body_pt"] for x in side_items)) if len(side_items) >= 2 else None
         min_avail_h = min(x["avail_h"] for x in bottom_items)
@@ -257,27 +555,29 @@ def compute_row_band_sync(
             need = x["bh"]
             if x["has_side"]:
                 pt = sync_body_pt or x["body_pt"] or 12.0
-                pad_v = 0.92 if x["is_spacious_v"] else 0.62
-                txt_h = estimate_text_height_cm(x["side_inline_txt"], x["txt_w_b"], pt * 1.08, 1.38)
+                pad_v = 1.06 if x["is_spacious_v"] else 0.72
+                txt_h = estimate_text_height_cm(x["side_inline_txt"], x["txt_w_b"], pt * 1.12, 1.42)
                 need = max(need, txt_h + pad_v)
             needed_bhs.append(need)
         sync_band_h = min(max(needed_bhs), max(2.25, min_avail_h * 0.42))
-        return {
-            "align_bottom": True,
-            "sync_band_h_cm": sync_band_h,
-            "sync_body_pt": sync_body_pt,
-            "sync_bottom_breath_cm": sync_bottom_breath,
-        }
+    elif len(bottom_items) == 1:
+        if any((not x["has_bottom_band"]) and x["is_full_height"] for x in inspected):
+            align_bottom = True
 
-    has_full_sibling = any((not x["has_bottom_band"]) and x["is_full_height"] for x in inspected)
-    if has_full_sibling:
-        return {
-            "align_bottom": True,
-            "sync_band_h_cm": None,
-            "sync_body_pt": None,
-            "sync_bottom_breath_cm": sync_bottom_breath,
-        }
-    return None
+    if not any([align_bottom, sync_kpi_h, sync_alert_top_h, sync_alert_bot_h, sync_side_pt, sync_table_pt, force_auto_bottom]):
+        return None
+    return {
+        "align_bottom": align_bottom,
+        "sync_band_h_cm": sync_band_h,
+        "sync_body_pt": sync_body_pt,
+        "sync_bottom_breath_cm": sync_bottom_breath,
+        "sync_kpi_h_cm": sync_kpi_h,
+        "sync_alert_top_h_cm": sync_alert_top_h,
+        "sync_alert_bot_h_cm": sync_alert_bot_h,
+        "sync_side_pt": sync_side_pt,
+        "sync_table_pt": sync_table_pt,
+        "force_auto_bottom": force_auto_bottom,
+    }
 
 
 def render_universal_attachments(
@@ -300,19 +600,22 @@ def render_universal_attachments(
         return rect_cm
 
     x, y, w, h = rect_cm
-    facts = _compute_auto_facts(headers, rows, key_col, is_pct, lower_better)
+    variant = str(cfg.get("variant") or "tbl_three_line")
+    facts = _compute_auto_facts(headers, rows, key_col, is_pct, lower_better, cfg=cfg)
+    resolved = _resolve_attachment_content(cfg, flags, facts, variant)
     is_narrow = w < ATT_NARROW_W
 
     # 1. Top KPI Summary Strip
     if flags["kpi"]:
         user_kpis = [k for k in (cfg.get("kpis") or []) if isinstance(k, dict) and (k.get("label") or k.get("value"))][:4]
-        kpis = user_kpis or facts["kpis"]
+        kpis = list(resolved["kpis"])
         if not user_kpis and len(kpis) > 2:
             if w < 13.5:
                 kpis = kpis[:2]
             elif is_narrow:
                 kpis = kpis[:3]
-        kh = min(ATT_KPI_H, h * 0.24) if h < 6.8 else min(ATT_KPI_H, max(1.42, h * 0.19))
+        raw_kh = min(ATT_KPI_H, h * 0.24) if h < 6.8 else min(ATT_KPI_H, max(1.42, h * 0.19))
+        kh = min(h * 0.28, max(raw_kh, float(row_sync["sync_kpi_h_cm"]))) if (row_sync and row_sync.get("sync_kpi_h_cm")) else raw_kh
         if kpis:
             add_rect(slide, x, y, w, kh, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.05)
             add_rect(slide, x, y, w, 0.08, fill=theme.primary_main, border=None, rounded=False)
@@ -341,9 +644,11 @@ def render_universal_attachments(
         h -= kh + ATT_GAP_V
 
     # 2. Top / Bottom Alert Banner
-    alert_txt = clean_placeholder_text(cfg.get("alert_text")) or facts["worst"]
+    alert_txt = resolved["alert_txt"]
     if flags["alert"] and alert_txt:
-        ah = min(ATT_ALERT_H, max(0.88, h * 0.14))
+        raw_ah = min(ATT_ALERT_H, max(0.88, h * 0.14))
+        sync_ah_key = "sync_alert_top_h_cm" if flags["alert_pos"] == "top" else "sync_alert_bot_h_cm"
+        ah = min(h * 0.18, max(raw_ah, float(row_sync[sync_ah_key]))) if (row_sync and row_sync.get(sync_ah_key)) else raw_ah
         ay = y if flags["alert_pos"] == "top" else (y + h - ah)
         add_rect(slide, x, ay, w, ah, fill=theme.tint_bg, border=theme.tint_line, border_pt=0.75, rounded=True, radius=0.04)
         add_rect(slide, x, ay, 0.14, ah, fill=theme.primary_main, border=None, rounded=False)
@@ -353,43 +658,41 @@ def render_universal_attachments(
             y += ah + ATT_GAP_V
         h -= ah + ATT_GAP_V
 
-    # 3. 5-Way Placement (auto / left / right / bottom / top) with Option A content-driven auto-fit & balanced breathing gap
+    # 3. 5-Way Placement (auto / left / right / bottom / top) with content-driven auto-fit & deduplicated insights
     if flags["side"] or flags["points"]:
-        variant = str(cfg.get("variant") or "tbl_three_line")
         has_summary = len(rows) >= 2 and str(cfg.get("summary_mode") or "").lower() in ("sum", "avg")
         min_main_w = estimate_min_main_w_cm(variant, len(headers))
         req_pos = flags["side_pos"]
         if req_pos == "auto":
-            can_fit_side = (w - max(4.0, w * 0.26) - ATT_GAP_H) >= min_main_w
-            eff_pos = "right" if can_fit_side else "bottom"
+            if row_sync and row_sync.get("force_auto_bottom"):
+                eff_pos = "bottom"
+            else:
+                can_fit_side = (w - max(4.0, w * 0.26) - ATT_GAP_H) >= min_main_w
+                eff_pos = "right" if can_fit_side else "bottom"
         elif req_pos in ("left", "right") and w < 8.6:
             eff_pos = "bottom"
         else:
             eff_pos = req_pos
 
-        skip_hero_avg = bool(flags["kpi"])
         s_title = clean_placeholder_text(cfg.get("side_title")) or "核心结论"
-        custom_body = clean_placeholder_text(cfg.get("side_text"))
-        inline_parts = (
-            [custom_body]
-            if custom_body
-            else [p for p in (f"平均{facts['key']} {facts['avg']}" if (facts["avg"] and not skip_hero_avg) else "", facts["best"], facts["worst"]) if p]
-        )
-        side_inline_txt = " ".join(inline_parts)
-        side_body_txt = custom_body or "\n".join(t for t in (facts["best"], facts["worst"]) if t)
+        side_inline_txt = resolved["side_inline_txt"]
+        side_body_txt = resolved["side_body_txt"]
+        hero_obj = resolved["hero_obj"]
+        pts = list(resolved["pts"]) or ["关键指标保持稳健推进。"]
 
         if eff_pos in ("bottom", "top"):
             is_spacious_v = rect_cm[3] >= 9.0
             band_font_pt = 12.2 * max(0.86, scale_f) if is_spacious_v else 10.6 * scale_f
             bh = 2.15 if is_spacious_v else 1.38
+            sw_b = (w - 0.26) * 0.44 if flags["points"] else w
             if flags["side"]:
-                band_w = (w - 0.26) * 0.5 if flags["points"] else w
-                txt_w = max(2.6, band_w - 2.85)
+                txt_w = max(2.6, sw_b - 2.85)
                 txt_h = estimate_text_height_cm(side_inline_txt, txt_w, band_font_pt, 1.44 if is_spacious_v else 1.38)
                 bh = max(2.10 if is_spacious_v else 1.30, txt_h + (0.92 if is_spacious_v else 0.72))
-            if flags["points"]:
-                pts_need = max(bh, min(2.8, h * 0.34)) if flags["side"] else min(2.1, max(1.35, h * 0.22))
-                bh = max(bh, pts_need)
+            pts_area_w = (w - sw_b - 0.26) if flags["side"] else w
+            pts_grid = pick_horizontal_points_grid(pts, pts_area_w, 10.4 * max(0.86, scale_f), 0.20) if flags["points"] else None
+            if pts_grid:
+                bh = max(bh, max(1.55 if is_spacious_v else 1.25, pts_grid["total_h"] + 0.12))
             has_sync_bottom = eff_pos == "bottom" and bool(row_sync and row_sync.get("align_bottom"))
             if has_sync_bottom and row_sync.get("sync_band_h_cm"):
                 bh = max(bh, float(row_sync["sync_band_h_cm"]))
@@ -423,11 +726,7 @@ def render_universal_attachments(
                 main_h_override = max(2.2, usable_h - bh - gap_used)
                 by = y + main_h_override + gap_used
 
-            user_pts = [str(p).strip() for p in (cfg.get("points") or []) if str(p or "").strip()][:2]
-            pts = user_pts or [t for t in (facts["best"], facts["worst"]) if t][:2] or ["关键指标保持稳健推进。"]
-
             if flags["side"]:
-                sw_b = (w - 0.26) * 0.5 if flags["points"] else w
                 txt_w_b = max(2.6, sw_b - (3.20 if is_spacious_v else 2.65))
                 raw_body_pt = fit_band_font_pt(side_inline_txt, txt_w_b, bh, is_spacious_v)
                 eff_body_pt = (
@@ -457,26 +756,24 @@ def render_universal_attachments(
                 )
 
             if flags["points"]:
-                if flags["side"]:
-                    px0 = x + (w - 0.26) * 0.5 + 0.26
-                    pw_p = w - (w - 0.26) * 0.5 - 0.26
-                    step = bh / max(1, len(pts))
-                    for idx, ptxt in enumerate(pts):
-                        py = by + idx * step
-                        ch_p = max(0.56, step - 0.12)
-                        is_top = idx == 0
-                        add_rect(slide, px0, py, pw_p, ch_p, fill=theme.tint_bg if is_top else theme.bg_soft, border=theme.tint_line if is_top else theme.border, border_pt=0.75, rounded=True, radius=0.05)
-                        add_auto_pill(slide, px0 + 0.18, py + max(0.08, (ch_p - 0.48) / 2.0), f"0{idx + 1}", theme=theme, fill=theme.primary_main if is_top else theme.white, text_color=theme.white if is_top else theme.primary_deep, size_pt=9.2 * scale_f, min_w_cm=0.76)
-                        add_textbox(slide, px0 + 1.08, py + 0.06, max(1.0, pw_p - 1.24), max(0.42, ch_p - 0.12), re.sub(r"^\d+[、.\s]+", "", ptxt), theme=theme, size_pt=10.2 * scale_f, color=theme.text, valign=MSO_ANCHOR.MIDDLE)
-                else:
-                    n_p = max(1, len(pts))
-                    cw_p = (w - (n_p - 1) * 0.22) / n_p
-                    for idx, ptxt in enumerate(pts):
-                        px_i = x + idx * (cw_p + 0.22)
-                        is_top = idx == 0
-                        add_rect(slide, px_i, by, cw_p, bh, fill=theme.tint_bg if is_top else theme.bg_soft, border=theme.tint_line if is_top else theme.border, border_pt=0.75, rounded=True, radius=0.05)
-                        add_auto_pill(slide, px_i + 0.22, by + max(0.12, (bh - 0.52) / 2.0), f"0{idx + 1}", theme=theme, fill=theme.primary_main if is_top else theme.white, text_color=theme.white if is_top else theme.primary_deep, size_pt=9.6 * scale_f, min_w_cm=0.80)
-                        add_textbox(slide, px_i + 1.16, by + 0.08, max(1.0, cw_p - 1.34), max(0.5, bh - 0.16), re.sub(r"^\d+[、.\s]+", "", ptxt), theme=theme, size_pt=10.4 * scale_f, color=theme.text, valign=MSO_ANCHOR.MIDDLE)
+                px0 = (x + sw_b + 0.26) if flags["side"] else x
+                pw_area = (w - sw_b - 0.26) if flags["side"] else w
+                g_cols = pts_grid["cols"] if pts_grid else 1
+                g_rows = pts_grid["rows"] if pts_grid else len(pts)
+                gap_x = 0.20 if flags["side"] else 0.22
+                gap_y = 0.16
+                cw_p = (pw_area - (g_cols - 1) * gap_x) / max(1, g_cols)
+                rh_p = (bh - (g_rows - 1) * gap_y) / max(1, g_rows)
+                for idx, ptxt in enumerate(pts[:4]):
+                    col_i = idx % max(1, g_cols)
+                    row_i = idx // max(1, g_cols)
+                    px_i = px0 + col_i * (cw_p + gap_x)
+                    py_i = by + row_i * (rh_p + gap_y)
+                    ch_p = max(0.56, rh_p)
+                    is_top = idx == 0
+                    add_rect(slide, px_i, py_i, cw_p, ch_p, fill=theme.tint_bg if is_top else theme.bg_soft, border=theme.tint_line if is_top else theme.border, border_pt=0.75, rounded=True, radius=0.05)
+                    add_auto_pill(slide, px_i + 0.18, py_i + max(0.08, (ch_p - 0.48) / 2.0), f"0{idx + 1}", theme=theme, fill=theme.primary_main if is_top else theme.white, text_color=theme.white if is_top else theme.primary_deep, size_pt=9.4 * scale_f, min_w_cm=0.78)
+                    add_textbox(slide, px_i + 1.08, py_i + 0.06, max(1.0, cw_p - 1.24), max(0.42, ch_p - 0.12), re.sub(r"^\d+[、.\s]+", "", ptxt), theme=theme, size_pt=10.2 * scale_f, color=theme.text, valign=MSO_ANCHOR.MIDDLE)
             if eff_pos == "top":
                 y += bh + gap_used
                 h -= bh + gap_used
@@ -498,8 +795,10 @@ def render_universal_attachments(
 
             if flags["side"]:
                 pad_s = 0.22 if sw < 5.8 else 0.34
-                txt_h = estimate_text_height_cm(side_body_txt, max(2.0, sw - pad_s * 2), 11.0 * scale_f * side_tight, 1.38)
-                show_hero = bool(facts["avg"] and not custom_body and not skip_hero_avg and sw >= 5.0)
+                show_hero = bool(hero_obj and sw >= 5.0)
+                raw_side_pt = fit_restrained_side_pt(side_body_txt, max(2.0, sw - pad_s * 2), max(1.2, ch - 1.1 - (1.48 if show_hero else 0.0)), 10.8 * scale_f * side_tight)
+                eff_side_pt = min(float(row_sync["sync_side_pt"]), raw_side_pt) if (row_sync and row_sync.get("sync_side_pt")) else raw_side_pt
+                txt_h = estimate_text_height_cm(side_body_txt, max(2.0, sw - pad_s * 2), eff_side_pt, 1.36)
                 need_side_h = 0.70 + (1.48 if show_hero else 0.0) + txt_h + 0.75
                 if flags["points"]:
                     hh = min(ch * 0.54, max(need_side_h, ch * 0.38))
@@ -510,24 +809,24 @@ def render_universal_attachments(
 
                 add_rect(slide, sx, cy, sw, hh, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.04)
                 add_rect(slide, sx, cy, sw, 0.08, fill=theme.primary_main, border=None, rounded=False)
-                add_textbox(slide, sx + pad_s, cy + 0.18, max(1.2, sw - pad_s * 2), 0.54, s_title, theme=theme, size_pt=11.6 * scale_f * side_tight, bold=True, color=theme.primary_deep)
+                # Optical slightly-above-center vertical offset when copy is short next to full-height charts
+                v_off = max(0.0, (hh - need_side_h) * 0.38) if (not flags["points"] and nat_tbl_h is None and hh > need_side_h + 0.6) else 0.0
+                add_textbox(slide, sx + pad_s, cy + 0.18 + v_off, max(1.2, sw - pad_s * 2), 0.54, s_title, theme=theme, size_pt=11.6 * scale_f * side_tight, bold=True, color=theme.primary_deep)
 
-                ty = cy + 0.78
-                if show_hero:
-                    add_textbox(slide, sx + pad_s, ty, max(1.2, sw - pad_s * 2), 0.92, facts["avg"], theme=theme, size_pt=21.0 * scale_f * side_tight, bold=True, color=theme.primary_deep)
-                    add_textbox(slide, sx + pad_s, ty + 0.88, max(1.2, sw - pad_s * 2), 0.44, f"平均{facts['key']}", theme=theme, size_pt=9.8 * scale_f * side_tight, color=theme.gray)
+                ty = cy + 0.78 + v_off
+                if show_hero and hero_obj:
+                    add_textbox(slide, sx + pad_s, ty, max(1.2, sw - pad_s * 2), 0.92, str(hero_obj["value"]), theme=theme, size_pt=21.0 * scale_f * side_tight, bold=True, color=theme.primary_deep)
+                    add_textbox(slide, sx + pad_s, ty + 0.88, max(1.2, sw - pad_s * 2), 0.44, str(hero_obj["label"]), theme=theme, size_pt=9.8 * scale_f * side_tight, color=theme.gray)
                     ty += 1.40
-                add_textbox(slide, sx + pad_s, ty, max(1.2, sw - pad_s * 2), max(0.6, cy + hh - ty - 0.24), side_body_txt, theme=theme, size_pt=10.8 * scale_f * side_tight, color=theme.text, line_spacing=1.30)
+                add_textbox(slide, sx + pad_s, ty, max(1.2, sw - pad_s * 2), max(0.6, cy + hh - ty - 0.20), side_body_txt, theme=theme, size_pt=eff_side_pt, color=theme.text, line_spacing=1.34)
                 cy += hh + ATT_GAP_V
                 ch -= hh + ATT_GAP_V
 
             if flags["points"]:
-                user_pts = [str(p).strip() for p in (cfg.get("points") or []) if str(p or "").strip()][:4]
-                pts = user_pts or [t for t in (facts["best"], facts["worst"]) if t] or ["关键指标保持稳健推进。"]
-                n_pts = max(1, len(pts))
+                n_pts = max(1, len(pts[:4]))
                 max_per = (ch / n_pts) if flags["side"] else min(2.2, ch / n_pts)
                 step = max(0.85, min(max_per, ch / n_pts))
-                for idx, ptxt in enumerate(pts):
+                for idx, ptxt in enumerate(pts[:4]):
                     py = cy + idx * step
                     card_h = max(0.65, step - 0.18)
                     is_top = idx == 0

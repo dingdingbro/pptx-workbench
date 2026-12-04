@@ -710,10 +710,19 @@ def test_split_h_bottom_conclusion_cards_auto_align_1to1(template_ctx):
     )
 
     body_boxes = sorted(
-        [sh for sh in sl.shapes if sh.has_text_frame and "标杆表现" in sh.text_frame.text and "末位跟进" in sh.text_frame.text],
+        [
+            sh
+            for sh in sl.shapes
+            if sh.has_text_frame
+            and sh.text_frame.text.strip() != "核心结论"
+            and any(abs(sh.top.cm - p.top.cm) < 1.2 and sh.left.cm > p.left.cm and sh.left.cm - p.left.cm < 4.0 for p in pills)
+        ],
         key=lambda s: s.left.cm,
     )
     assert len(body_boxes) == 2
+    # Left block has KPI strip enabled so its conclusion deduplicates to complementary facts; right block has no KPI
+    assert "高于均值" in body_boxes[0].text_frame.text or "首末差距" in body_boxes[0].text_frame.text
+    assert "标杆表现" in body_boxes[1].text_frame.text
     assert abs(body_boxes[0].top.cm - body_boxes[1].top.cm) <= 0.08
     assert abs(body_boxes[0].height.cm - body_boxes[1].height.cm) <= 0.08
     assert abs((body_boxes[0].top.cm + body_boxes[0].height.cm) - (body_boxes[1].top.cm + body_boxes[1].height.cm)) <= 0.08

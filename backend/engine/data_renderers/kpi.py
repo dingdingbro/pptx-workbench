@@ -21,6 +21,7 @@ from backend.engine.data_renderers import (
     summary_mode,
 )
 from backend.engine.data_renderers.col_view import ColViewResult
+from backend.engine.data_renderers.layout_math import fit_table_pt
 from backend.engine.data_renderers.tables import calc_summary_row, render_tbl_three_line
 from backend.engine.primitives import (
     add_auto_pill,
@@ -285,10 +286,21 @@ def render_kpi_rank_table(
     key_col = detect_key_col(headers[:ncols], shown, cfg)
     is_pct = is_pct_col(headers[key_col], shown, key_col)
     scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, max(10.0, min(12.2, 11.5 * scale)))
-
     has_universal_att = bool(cfg.get("attachments") or cfg.get("att"))
     hide_builtin = bool(cfg.get("hide_builtin_box")) or has_universal_att
+    fit_k3 = fit_table_pt(
+        headers[:ncols],
+        shown,
+        rw,
+        rh,
+        variant="kpi_rank_table",
+        has_summary=show_sum,
+        col_widths=col_view.widths if col_view else None,
+        has_builtin_box=not hide_builtin,
+        key_col=key_col,
+    )
+    auto_k3 = min(float(fit_k3["pt"]), float(cfg["_sync_table_pt"])) if (cfg.get("_sync_table_pt") and not cfg.get("table_font_pt")) else float(fit_k3["pt"])
+    fpt = resolve_table_font_pt(cfg, auto_k3)
     hide_frame = bool(cfg.get("hide_frame"))
 
     tw = rw if hide_builtin else rw * 0.67
@@ -472,8 +484,9 @@ def render_kpi_delta_rank(
     shown = items[:10]
     total_rows = 1 + len(shown)
 
-    scale = eff_data_scale(rw, rh)
-    fpt = resolve_table_font_pt(cfg, max(10.5, (13.0 if total_rows <= 7 else (12.0 if total_rows <= 10 else 10.5)) * scale))
+    fit_k5 = fit_table_pt(headers, rows, rw, rh, variant="kpi_delta_rank")
+    auto_k5 = min(float(fit_k5["pt"]), float(cfg["_sync_table_pt"])) if (cfg.get("_sync_table_pt") and not cfg.get("table_font_pt")) else float(fit_k5["pt"])
+    fpt = resolve_table_font_pt(cfg, auto_k5)
 
     t_shape = slide.shapes.add_table(total_rows, 5, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
     tbl = t_shape.table

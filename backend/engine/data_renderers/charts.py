@@ -17,6 +17,7 @@ from backend.engine.data_renderers import (
     set_chart_disp_blanks_gap,
 )
 from backend.engine.data_renderers.col_view import ColViewResult
+from backend.engine.data_renderers.layout_math import resolve_chart_labels_on
 from backend.engine.data_renderers.tables import render_tbl_three_line
 from backend.engine.primitives import (
     add_auto_pill,
@@ -67,7 +68,7 @@ def render_mat_full_line(
         ch_sh.chart,
         theme=theme,
         is_line=True,
-        show_data_labels=_cfg_bool(cfg, "show_data_labels", "chart_show_labels", False),
+        show_data_labels=resolve_chart_labels_on(cfg, "mat_full_line", rw, min(6, len(rows)), len(cats)),
         show_data_table=_cfg_bool(cfg, "show_data_table", "chart_show_table", False),
         use_gradient=_cfg_bool(cfg, "use_gradient", "chart_gradient", False),
         x_title=str(cfg.get("x_axis_label") or ""),
@@ -103,7 +104,7 @@ def render_mat_bar_combo(
         ch_sh.chart,
         theme=theme,
         is_line=False,
-        show_data_labels=_cfg_bool(cfg, "show_data_labels", "chart_show_labels", True),
+        show_data_labels=resolve_chart_labels_on(cfg, "mat_bar_combo", rw, len(val_cols), min(10, len(rows))),
         show_data_table=_cfg_bool(cfg, "show_data_table", "chart_show_table", False),
         use_gradient=_cfg_bool(cfg, "use_gradient", "chart_gradient", True),
         x_title=str(cfg.get("x_axis_label") or ""),
@@ -173,7 +174,7 @@ def render_ins_stacked_alert(
         ch_sh.chart,
         theme=theme,
         is_line=False,
-        show_data_labels=_cfg_bool(cfg, "show_data_labels", "chart_show_labels", True),
+        show_data_labels=resolve_chart_labels_on(cfg, "ins_stacked_alert", rw, len(val_cols), min(10, len(rows))),
         show_data_table=_cfg_bool(cfg, "show_data_table", "chart_show_table", False),
         use_gradient=_cfg_bool(cfg, "use_gradient", "chart_gradient", False),
         x_title=str(cfg.get("x_axis_label") or ""),
@@ -211,7 +212,7 @@ def render_ins_chart_points(
         ch_sh.chart,
         theme=theme,
         is_line=False,
-        show_data_labels=_cfg_bool(cfg, "show_data_labels", "chart_show_labels", True),
+        show_data_labels=resolve_chart_labels_on(cfg, "ins_chart_points", cw, len(val_cols), min(8, len(rows))),
         show_data_table=_cfg_bool(cfg, "show_data_table", "chart_show_table", False),
         use_gradient=_cfg_bool(cfg, "use_gradient", "chart_gradient", True),
         x_title=str(cfg.get("x_axis_label") or ""),
@@ -302,7 +303,7 @@ def render_chart_pct_stack(
         ch_sh.chart,
         theme=theme,
         is_hbar=True,
-        show_data_labels=_cfg_bool(cfg, "show_data_labels", "chart_show_labels", True),
+        show_data_labels=resolve_chart_labels_on(cfg, "chart_pct_stack", rw, len(val_cols), len(shown)),
         show_data_table=False,
         use_gradient=False,
         font_pt=resolve_table_font_pt(cfg, 10.0),
