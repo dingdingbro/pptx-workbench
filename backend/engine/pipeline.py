@@ -28,11 +28,9 @@ def is_effectively_empty_slide(scfg: Dict[str, Any]) -> bool:
     if kind in ("cover", "toc", "ending"):
         return False
     if kind == "free_canvas":
-        has_hdr = (not bool(scfg.get("hide_header"))) and bool(
-            clean_placeholder_text(scfg.get("title_html"))
-            or clean_placeholder_text(scfg.get("title"))
-            or clean_placeholder_text(scfg.get("subtitle_html"))
-            or clean_placeholder_text(scfg.get("subtitle"))
+        has_hdr = (not bool(scfg.get("hide_header"))) and (
+            (not bool(scfg.get("hide_title")) and bool(clean_placeholder_text(scfg.get("title_html")) or clean_placeholder_text(scfg.get("title"))))
+            or (not bool(scfg.get("hide_subtitle")) and bool(clean_placeholder_text(scfg.get("subtitle_html")) or clean_placeholder_text(scfg.get("subtitle"))))
         )
         has_tbs = any(
             isinstance(tb, dict)
@@ -189,7 +187,7 @@ def render_pptx_bytes(
             sl = _add_slide_safe(prs, prs.slide_layouts[content_layout_idx])
 
         kind = str(scfg.get("kind") or "")
-        hide_hdr = bool(scfg.get("hide_header")) if kind == "free_canvas" else False
+        hide_hdr = bool(scfg.get("hide_header"))
         body_top_cm = prepare_content_slide(
             sl,
             scfg.get("title") or "",
@@ -199,6 +197,8 @@ def render_pptx_bytes(
             subtitle_html=scfg.get("subtitle_html"),
             overrides=scfg.get("box_overrides"),
             hide_header=hide_hdr,
+            hide_title=bool(scfg.get("hide_title")),
+            hide_subtitle=bool(scfg.get("hide_subtitle")),
             sw_cm=sw_cm,
             sh_cm=sh_cm,
         )
@@ -231,7 +231,7 @@ def render_pptx_bytes(
                 ax, ay, aw, ah = annot_rect
                 patched = []
                 for tb in scfg["extra_textboxes"]:
-                    if isinstance(tb, dict) and tb.get("role") == "data_annot":
+                    if isinstance(tb, dict) and (tb.get("role") == "data_annot" or tb.get("id") == "data_annot"):
                         cp = dict(tb)
                         cp["x"] = round(ax / sw_cm * 100.0, 2)
                         cp["y"] = round(ay / sh_cm * 100.0, 2)

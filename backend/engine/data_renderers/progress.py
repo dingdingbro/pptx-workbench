@@ -1,9 +1,11 @@
-"""P1~P4 Progress & Share Renderers (Table+Bars, Native Donut Split, Target Line Bars, Smart 3-Tier Board)."""
+"""P1~P6 Progress, Share & Status Renderers (Bars+Card, Donut, Target Line, 3-Tier Kanban, Task Table, Status Light)."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from pptx.chart.data import CategoryChartData
+from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml import parse_xml
@@ -11,14 +13,19 @@ from pptx.util import Cm, Pt
 
 from backend.engine.data_renderers import (
     detect_key_col,
+    distribute_table_geometry,
     eff_data_scale,
     insert_grad_fill_in_spPr,
     is_lower_better_col,
     is_pct_col,
     norm_grid,
+    resolve_table_align,
+    resolve_table_font_pt,
     resolve_target_val,
     set_doughnut_hole,
+    style_clean_cell,
 )
+from backend.engine.data_renderers.col_view import ColViewResult
 from backend.engine.primitives import (
     add_auto_pill,
     add_hline,
@@ -30,6 +37,8 @@ from backend.engine.primitives import (
 )
 from backend.engine.theme import RenderTheme
 
+_TASK_STATUS_RE = re.compile(r"(已完成|已闭环|已达成|完成|进行中|推进中|稳步推进|未开始|待启动|待执行|延期|逾期|滞后|暂停|预警|关闭|已关闭)")
+
 
 def render_prog_bars_card(
     slide,
@@ -37,8 +46,9 @@ def render_prog_bars_card(
     *,
     rect_cm: Tuple[float, float, float, float],
     theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
 ) -> None:
-    """P1 (V1.0 Fixed): Locks key_col accurately + excludes key_col from aux columns + unified anchor card."""
+    """P1: Inline Progress Bars + Optional Right Summary Card."""
     rx, ry, rw, rh = rect_cm
     headers, rows = norm_grid(cfg)
     shown = rows[:8]
@@ -46,8 +56,10 @@ def render_prog_bars_card(
     is_pct = is_pct_col(headers[key_col], shown, key_col)
     target_v = resolve_target_val(cfg, 90.0)
     scale = eff_data_scale(rw, rh)
+    hide_builtin = bool(cfg.get("hide_builtin_box")) or bool(cfg.get("attachments") or cfg.get("att"))
+    hide_frame = bool(cfg.get("hide_frame"))
 
-    left_w = rw * 0.69
+    left_w = rw if hide_builtin else rw * 0.69
     right_x = rx + left_w + 0.55
     right_w = rw - left_w - 0.55
 
@@ -87,7 +99,9 @@ def render_prog_bars_card(
         add_textbox(slide, bar_x + bar_w + 0.15, y_i, 1.50, step, v_txt, theme=theme, size_pt=11.5 * scale, bold=True, color=col, align=PP_ALIGN.RIGHT, valign=MSO_ANCHOR.MIDDLE)
         add_hline(slide, rx, y_i + step - 0.04, left_w, color=theme.line_light, pt=0.6)
 
-    # Right Anchor Summary Card + Notes Card
+    if hide_builtin:
+        return
+
     top_h = min(5.0, rh * 0.45)
     avg_v = sum(valid) / len(valid) if valid else 0.0
     add_rect(slide, right_x, ry, right_w, top_h, fill=theme.primary_deep, border=None, rounded=True, radius=0.06)
@@ -97,7 +111,8 @@ def render_prog_bars_card(
 
     bot_y = ry + top_h + 0.34
     bot_h = max(2.0, rh - top_h - 0.34)
-    add_rect(slide, right_x, bot_y, right_w, bot_h, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.06)
+    if not hide_frame:
+        add_rect(slide, right_x, bot_y, right_w, bot_h, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.06)
     add_textbox(slide, right_x + 0.42, bot_y + 0.28, right_w - 0.84, 0.62, str(cfg.get("extra_title") or "推进说明"), theme=theme, size_pt=13.0 * scale, bold=True, color=theme.primary_deep)
     add_textbox(slide, right_x + 0.42, bot_y + 1.05, right_w - 0.84, max(1.0, bot_h - 1.25), str(cfg.get("extra_desc") or "持续跟踪滞后节点，确保按期完成闭环交付。"), theme=theme, size_pt=11.5 * scale, color=theme.subtext, line_spacing=1.32)
 
@@ -108,65 +123,82 @@ def render_prog_donut_split(
     *,
     rect_cm: Tuple[float, float, float, float],
     theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
 ) -> None:
-    """P2 (V1.0 Upgrade): Native OOXML Doughnut Share Chart (auto center total) + Right Share Ranking."""
+    """P2: Native OOXML Doughnut Share Chart (auto-merges >6 items into '其他') + Right Share Breakdown."""
     rx, ry, rw, rh = rect_cm
     headers, rows = norm_grid(cfg)
     key_col = detect_key_col(headers, rows, cfg)
     scale = eff_data_scale(rw, rh)
+    hide_frame = bool(cfg.get("hide_frame"))
 
     items = []
-    for r in rows[:8]:
+    for r in rows:
         v = to_num(r[key_col]) if key_col < len(r) else None
         if v is not None and v > 0:
             items.append((r[0], v))
     if not items:
         items = [(r[0], 1.0) for r in rows[:4]] or [("分类A", 60.0), ("分类B", 40.0)]
     items.sort(key=lambda x: -x[1])
+    if len(items) > 6:
+        rest_sum = sum(x[1] for x in items[5:])
+        items = items[:5] + [("其他", rest_sum)]
     total = sum(x[1] for x in items) or 1.0
 
-    # Left native doughnut card
-    lw = min(rw * 0.44, rh * 0.96)
-    add_rect(slide, rx, ry, lw, rh, fill=theme.bg_soft, border=theme.border, border_pt=0.75, rounded=True, radius=0.05)
-    add_textbox(slide, rx + 0.25, ry + 0.26, lw - 0.50, 0.62, f"{headers[key_col]}构成占比", theme=theme, size_pt=12.5 * scale, bold=True, color=theme.subtext, align=PP_ALIGN.CENTER)
-
+    stacked = rw < 15.5
+    palette = theme.chart_palette
     dd = CategoryChartData()
     dd.categories = [x[0] for x in items[:6]]
     dd.add_series(headers[key_col], [x[1] for x in items[:6]])
-    d_size = min(lw - 1.1, rh - 1.55)
-    dx = rx + (lw - d_size) / 2.0
-    dy = ry + 0.96 + (rh - 1.20 - d_size) / 2.0
-    dsh = slide.shapes.add_chart(XL_CHART_TYPE.DOUGHNUT, Cm(dx), Cm(dy), Cm(d_size), Cm(d_size), dd)
+
+    if stacked:
+        top_h = min(rh * 0.42, 4.2)
+        if not hide_frame:
+            add_rect(slide, rx, ry, rw, top_h, fill=theme.bg_soft, border=theme.border, border_pt=0.75, rounded=True, radius=0.05)
+        d_size = max(1.8, min(top_h - 0.45, rw * 0.38))
+        dx = rx + 0.45
+        dy = ry + (top_h - d_size) / 2.0
+        dsh = slide.shapes.add_chart(XL_CHART_TYPE.DOUGHNUT, Cm(dx), Cm(dy), Cm(d_size), Cm(d_size), dd)
+        add_textbox(slide, dx + d_size + 0.40, ry + 0.40, max(2.0, rw - d_size - 1.0), 0.62, f"{headers[key_col]}构成占比", theme=theme, size_pt=12.0 * scale, bold=True, color=theme.primary_deep)
+        add_textbox(slide, dx + d_size + 0.40, ry + 1.05, max(2.0, rw - d_size - 1.0), 0.56, f"共 {len(items)} 项 · 合计 {fmt_num(total, 1)}", theme=theme, size_pt=10.5 * scale, color=theme.subtext)
+        rx_r, ry_r, rw_r, rh_r = rx, ry + top_h + 0.32, rw, max(2.2, rh - top_h - 0.32)
+    else:
+        lw = min(rw * 0.44, rh * 0.96)
+        if not hide_frame:
+            add_rect(slide, rx, ry, lw, rh, fill=theme.bg_soft, border=theme.border, border_pt=0.75, rounded=True, radius=0.05)
+        add_textbox(slide, rx + 0.25, ry + 0.26, lw - 0.50, 0.62, f"{headers[key_col]}构成占比", theme=theme, size_pt=12.5 * scale, bold=True, color=theme.subtext, align=PP_ALIGN.CENTER)
+        d_size = max(1.8, min(lw - 1.1, rh - 1.55))
+        dx = rx + (lw - d_size) / 2.0
+        dy = ry + 0.96 + (rh - 1.20 - d_size) / 2.0
+        dsh = slide.shapes.add_chart(XL_CHART_TYPE.DOUGHNUT, Cm(dx), Cm(dy), Cm(d_size), Cm(d_size), dd)
+        gap = 0.55
+        rx_r, ry_r, rw_r, rh_r = rx + lw + gap, ry, max(4.0, rw - lw - gap), rh
+
     dc = dsh.chart
     dc.has_legend = False
     dc.plots[0].has_data_labels = False
     set_doughnut_hole(dc, 66)
-    palette = theme.chart_palette
     for pi, pt_obj in enumerate(dc.series[0].points):
         pt_obj.format.fill.solid()
         pt_obj.format.fill.fore_color.rgb = palette[pi % len(palette)]
         pt_obj.format.line.color.rgb = theme.white
         pt_obj.format.line.width = Pt(1.2)
 
-    add_textbox(slide, dx, dy + d_size * 0.34, d_size, d_size * 0.32, fmt_num(total, 1), theme=theme, size_pt=20.0 * scale, bold=True, color=theme.primary_deep, align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE)
+    add_textbox(slide, dx, dy + d_size * 0.34, d_size, d_size * 0.32, fmt_num(total, 1), theme=theme, size_pt=(15.0 if stacked else 20.0) * scale, bold=True, color=theme.primary_deep, align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE)
 
-    # Right share breakdown ranking
-    gap = 0.55
-    rx_r = rx + lw + gap
-    rw_r = max(4.0, rw - lw - gap)
-    add_textbox(slide, rx_r, ry + 0.05, rw_r, 0.62, f"各项份额拆解（共 {len(items)} 项）", theme=theme, size_pt=13.0 * scale, bold=True, color=theme.black)
-    add_hline(slide, rx_r, ry + 0.76, rw_r, color=theme.primary_main, pt=1.2)
+    add_textbox(slide, rx_r, ry_r + 0.04, rw_r, 0.58, f"各项份额拆解（共 {len(items)} 项）", theme=theme, size_pt=12.5 * scale, bold=True, color=theme.black)
+    add_hline(slide, rx_r, ry_r + 0.68, rw_r, color=theme.primary_main, pt=1.2)
 
     shown = items[:6]
-    step = min(1.85, (rh - 0.95) / max(1, len(shown)))
+    step = min(1.80, (rh_r - 0.84) / max(1, len(shown)))
     for idx, (nm, val) in enumerate(shown):
-        y_i = ry + 0.92 + idx * step
+        y_i = ry_r + 0.82 + idx * step
         pct = val / total * 100.0
         col = palette[idx % len(palette)]
-        add_rect(slide, rx_r, y_i + 0.16, 0.28, 0.28, fill=col, border=None, rounded=True, radius=0.2)
-        add_textbox(slide, rx_r + 0.44, y_i, rw_r * 0.48, 0.62, nm, theme=theme, size_pt=12.0 * scale, bold=(idx == 0), color=theme.text, valign=MSO_ANCHOR.MIDDLE)
-        add_textbox(slide, rx_r + rw_r * 0.54, y_i, rw_r * 0.46, 0.62, f"{fmt_num(val, 1)}  ({pct:.1f}%)", theme=theme, size_pt=12.0 * scale, bold=True, color=col, align=PP_ALIGN.RIGHT, valign=MSO_ANCHOR.MIDDLE)
-        add_progress_bar(slide, rx_r + 0.44, y_i + 0.74, rw_r - 0.44, 0.24, pct / 100.0, theme=theme, color=col)
+        add_rect(slide, rx_r, y_i + 0.14, 0.26, 0.26, fill=col, border=None, rounded=True, radius=0.2)
+        add_textbox(slide, rx_r + 0.40, y_i, rw_r * 0.48, 0.54, nm, theme=theme, size_pt=11.5 * scale, bold=(idx == 0), color=theme.text, valign=MSO_ANCHOR.MIDDLE)
+        add_textbox(slide, rx_r + rw_r * 0.52, y_i, rw_r * 0.48, 0.54, f"{fmt_num(val, 1)} ({pct:.1f}%)", theme=theme, size_pt=11.5 * scale, bold=True, color=col, align=PP_ALIGN.RIGHT, valign=MSO_ANCHOR.MIDDLE)
+        add_progress_bar(slide, rx_r + 0.40, y_i + min(step - 0.28, 0.64), rw_r - 0.40, 0.20, pct / 100.0, theme=theme, color=col)
 
 
 def render_prog_target_bar(
@@ -175,8 +207,9 @@ def render_prog_target_bar(
     *,
     rect_cm: Tuple[float, float, float, float],
     theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
 ) -> None:
-    """P3: Target Benchmark Comparison Bars (dashed target line + theme gradient on passing bars)."""
+    """P3: Target Benchmark Comparison Bars."""
     rx, ry, rw, rh = rect_cm
     headers, rows = norm_grid(cfg)
     key_col = detect_key_col(headers, rows, cfg)
@@ -217,7 +250,6 @@ def render_prog_target_bar(
             insert_grad_fill_in_spPr(bar_sh._element.spPr, gf)
         add_textbox(slide, bar_x + bar_w + 0.25, y_i, val_w, bar_h + 0.14, v_str, theme=theme, size_pt=12.5 * scale, bold=True, color=theme.primary_deep if ok else theme.alert_red, align=PP_ALIGN.RIGHT, valign=MSO_ANCHOR.MIDDLE)
 
-    # Dashed target benchmark line
     tx = bar_x + bar_w * min(0.98, target_v / max(1e-6, max_v))
     line_h = max(1.8, len(shown) * step + 0.10)
     conn = slide.shapes.add_connector(1, Cm(tx), Cm(top_y - 0.10), Cm(tx), Cm(top_y - 0.10 + line_h))
@@ -236,13 +268,15 @@ def render_prog_kanban(
     *,
     rect_cm: Tuple[float, float, float, float],
     theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
 ) -> None:
-    """P4 (V1.0 Fixed): Smart 3-Tier Diagnosis Board (handles status text, higher-better rates & lower-better counts)."""
+    """P4 (Preserved): Smart 3-Tier Diagnosis Board."""
     rx, ry, rw, rh = rect_cm
     headers, rows = norm_grid(cfg)
     key_col = detect_key_col(headers, rows, cfg)
     target_v = resolve_target_val(cfg, 90.0)
     scale = eff_data_scale(rw, rh)
+    hide_frame = bool(cfg.get("hide_frame"))
 
     all_txt = " ".join(" ".join(r[1:]) for r in rows)
     has_status_words = any(w in all_txt for w in ("已完成", "已达成", "完成", "进行中", "推进", "逾期", "滞后", "预警", "待执行"))
@@ -299,21 +333,213 @@ def render_prog_kanban(
         (f"{titles[1]}（{len(buckets['tier2'])}）", theme.charcoal, theme.bg_soft, theme.border, buckets["tier2"]),
         (f"{titles[2]}（{len(buckets['tier3'])}）", theme.alert_red, theme.alert_bg, theme.border, buckets["tier3"]),
     ]
-    gap = 0.48
+    if rw < 11.5:
+        gap_v = 0.26
+        tier_h = (rh - gap_v * 2.0) / 3.0
+        for ci, (ctitle, hcol, bg, bd, items) in enumerate(cols_spec):
+            ty = ry + ci * (tier_h + gap_v)
+            add_rect(slide, rx, ty, rw, tier_h, fill=bg, border=None if hide_frame else bd, border_pt=0.8, rounded=True, radius=0.05)
+            add_rect(slide, rx, ty, rw, 0.68, fill=hcol, border=None, rounded=True, radius=0.06)
+            add_textbox(slide, rx + 0.24, ty + 0.04, rw - 0.48, 0.60, ctitle, theme=theme, size_pt=11.0 * scale, bold=True, color=theme.white, valign=MSO_ANCHOR.MIDDLE)
+            summary_txt = " · ".join(f"{it_t}" for it_t, _ in items[:4]) if items else "暂无此档项"
+            add_textbox(slide, rx + 0.24, ty + 0.74, rw - 0.48, max(0.5, tier_h - 0.84), summary_txt, theme=theme, size_pt=10.5 * scale, color=theme.text, valign=MSO_ANCHOR.MIDDLE)
+        return
+
+    gap = 0.30 if rw < 18.0 else 0.48
     cw = (rw - gap * 2.0) / 3.0
-    hdr_h = 0.96
+    hdr_h = 0.80 if rw < 18.0 else 0.96
     for ci, (ctitle, hcol, bg, bd, items) in enumerate(cols_spec):
         cx = rx + ci * (cw + gap)
-        add_rect(slide, cx, ry, cw, rh, fill=bg, border=bd, border_pt=0.8, rounded=True, radius=0.05)
+        add_rect(slide, cx, ry, cw, rh, fill=bg, border=None if hide_frame else bd, border_pt=0.8, rounded=True, radius=0.05)
         add_rect(slide, cx, ry, cw, hdr_h, fill=hcol, border=None, rounded=True, radius=0.07)
-        add_textbox(slide, cx + 0.34, ry + 0.06, cw - 0.68, hdr_h - 0.12, ctitle, theme=theme, size_pt=13.0 * scale, bold=True, color=theme.white, valign=MSO_ANCHOR.MIDDLE)
+        pad_c = 0.18 if rw < 18.0 else 0.34
+        add_textbox(slide, cx + pad_c, ry + 0.06, max(1.0, cw - pad_c * 2), hdr_h - 0.12, ctitle, theme=theme, size_pt=(11.2 if rw < 18.0 else 13.0) * scale, bold=True, color=theme.white, valign=MSO_ANCHOR.MIDDLE)
         if not items:
-            add_textbox(slide, cx + 0.34, ry + hdr_h + 0.50, cw - 0.68, 0.90, "暂无此档项", theme=theme, size_pt=11.0 * scale, color=theme.gray, align=PP_ALIGN.CENTER)
+            add_textbox(slide, cx + pad_c, ry + hdr_h + 0.40, max(1.0, cw - pad_c * 2), 0.80, "暂无此档项", theme=theme, size_pt=10.5 * scale, color=theme.gray, align=PP_ALIGN.CENTER)
         else:
             shown = items[:4]
-            step = min(2.45, (rh - hdr_h - 0.45) / len(shown))
+            step = min(2.45, (rh - hdr_h - 0.40) / len(shown))
             for ii, (it_t, it_d) in enumerate(shown):
-                iy = ry + hdr_h + 0.28 + ii * step
-                add_rect(slide, cx + 0.28, iy, cw - 0.56, step - 0.22, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.06)
-                add_textbox(slide, cx + 0.50, iy + 0.14, cw - 1.00, 0.62, it_t, theme=theme, size_pt=12.5 * scale, bold=True, color=theme.black)
-                add_textbox(slide, cx + 0.50, iy + 0.78, cw - 1.00, max(0.75, step - 1.05), it_d[:44], theme=theme, size_pt=10.5 * scale, color=theme.alert_red if ci == 2 else theme.subtext, line_spacing=1.25)
+                iy = ry + hdr_h + 0.24 + ii * step
+                add_rect(slide, cx + pad_c, iy, max(1.0, cw - pad_c * 2), max(0.5, step - 0.20), fill=theme.white, border=None if hide_frame else theme.border, border_pt=0.75, rounded=True, radius=0.06)
+                add_textbox(slide, cx + pad_c + 0.14, iy + 0.10, max(0.8, cw - pad_c * 2 - 0.28), 0.56, it_t, theme=theme, size_pt=(11.0 if rw < 18.0 else 12.5) * scale, bold=True, color=theme.black)
+                if step >= 1.55:
+                    add_textbox(slide, cx + pad_c + 0.14, iy + 0.68, max(0.8, cw - pad_c * 2 - 0.28), max(0.55, step - 0.90), it_d[:36], theme=theme, size_pt=(9.5 if rw < 18.0 else 10.5) * scale, color=theme.alert_red if ci == 2 else theme.subtext, line_spacing=1.22)
+
+
+def _task_status_dot_color(txt: str, theme: RenderTheme) -> Tuple[str, RGBColor]:
+    s = str(txt or "")
+    if re.search(r"延期|逾期|滞后|暂停|预警|阻塞", s):
+        return "●", theme.alert_red
+    if re.search(r"未开始|待启动|待执行", s):
+        return "○", theme.gray
+    if re.search(r"进行|推进", s):
+        return "●", theme.primary_main
+    if re.search(r"已完成|已闭环|已达成|完成|关闭", s):
+        return "●", theme.good_green
+    return "", theme.text
+
+
+def render_prog_task_table(
+    slide,
+    cfg: Dict[str, Any],
+    *,
+    rect_cm: Tuple[float, float, float, float],
+    theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
+) -> None:
+    """P5 (New): Task Milestone & Status Table — auto-colors status dots & highlights completion %."""
+    rx, ry, rw, rh = rect_cm
+    headers, rows = norm_grid(cfg)
+    ncols = min(len(headers), 8)
+    headers = headers[:ncols]
+    shown = [r[:ncols] + [""] * max(0, ncols - len(r[:ncols])) for r in rows[:12]]
+    total_rows = 1 + len(shown)
+
+    status_c = next(
+        (c for c in range(1, ncols) if sum(1 for r in shown if _TASK_STATUS_RE.search(str(r[c] or ""))) >= max(1, len(shown) // 2)),
+        None,
+    )
+    pct_c = next(
+        (c for c in range(1, ncols) if re.search(r"进度|完成度|完成率|达成率|%", str(headers[c] or "")) or any("%" in str(r[c] or "") for r in shown)),
+        None,
+    )
+
+    scale = eff_data_scale(rw, rh)
+    fpt = resolve_table_font_pt(cfg, max(10.5, (13.0 if total_rows <= 7 else (12.0 if total_rows <= 10 else 10.5)) * scale))
+
+    t_shape = slide.shapes.add_table(total_rows, ncols, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
+    tbl = t_shape.table
+    weights = [1.55 if c == 0 else 1.0 for c in range(ncols)]
+
+    for c, htxt in enumerate(headers):
+        style_clean_cell(
+            tbl.cell(0, c),
+            htxt,
+            theme=theme,
+            size_pt=fpt,
+            bold=True,
+            color=theme.primary_deep,
+            fill=theme.white,
+            align=resolve_table_align(cfg, PP_ALIGN.LEFT if c == 0 else PP_ALIGN.CENTER),
+            bottom_hex=theme.primary_main_hex,
+            bottom_w=19050,
+        )
+
+    for ri, r in enumerate(shown):
+        is_last = ri == len(shown) - 1
+        for c in range(ncols):
+            val = r[c] if c < len(r) else ""
+            fg, bd = theme.text, (c == 0)
+            if c == status_c and val:
+                dot, fg = _task_status_dot_color(val, theme)
+                val = f"{dot} {val}" if dot and not val.startswith(("●", "○")) else val
+                bd = True
+            elif c == pct_c and val:
+                fg, bd = theme.primary_deep, True
+            style_clean_cell(
+                tbl.cell(ri + 1, c),
+                val or "—",
+                theme=theme,
+                size_pt=fpt,
+                bold=bd,
+                color=fg,
+                fill=theme.white,
+                align=resolve_table_align(cfg, PP_ALIGN.LEFT if c == 0 else PP_ALIGN.CENTER),
+                bottom_hex=theme.primary_deep_hex if is_last else theme.line_light_hex,
+                bottom_w=15875 if is_last else 6350,
+            )
+
+    distribute_table_geometry(tbl, rw, rh, weights, col_view=col_view)
+
+
+def _eval_light_state(val: Optional[float], target: float, lower_better: bool) -> str:
+    if val is None:
+        return "na"
+    gap = (target - val) if lower_better else (val - target)
+    if gap >= 0:
+        return "ok"
+    if abs(gap) <= max(1.0, abs(target) * 0.05):
+        return "warn"
+    return "bad"
+
+
+def render_prog_status_light(
+    slide,
+    cfg: Dict[str, Any],
+    *,
+    rect_cm: Tuple[float, float, float, float],
+    theme: RenderTheme,
+    col_view: Optional[ColViewResult] = None,
+) -> None:
+    """P6 (New): Target Traffic-Light Judgment Table — evaluates key_col vs target with ●达标 / ●临界 / ●未达标."""
+    rx, ry, rw, rh = rect_cm
+    headers, rows = norm_grid(cfg)
+    shown = rows[:12]
+    key_col = detect_key_col(headers, shown, cfg)
+    target = resolve_target_val(cfg, 90.0)
+    lower_better = is_lower_better_col(headers[key_col])
+    is_pct = is_pct_col(headers[key_col], shown, key_col)
+    suf = "%" if is_pct else ""
+
+    total_rows = 1 + len(shown)
+    scale = eff_data_scale(rw, rh)
+    fpt = resolve_table_font_pt(cfg, max(10.5, (13.0 if total_rows <= 7 else (12.0 if total_rows <= 10 else 10.5)) * scale))
+
+    t_shape = slide.shapes.add_table(total_rows, 5, Cm(rx), Cm(ry), Cm(rw), Cm(rh))
+    tbl = t_shape.table
+    weights = [0.22, 0.19, 0.17, 0.17, 0.25]
+    hdrs = [str(headers[0] or "单位"), str(headers[key_col]), "目标", "差距", "达标状态"]
+
+    for c, htxt in enumerate(hdrs):
+        style_clean_cell(
+            tbl.cell(0, c),
+            htxt,
+            theme=theme,
+            size_pt=fpt,
+            bold=True,
+            color=theme.primary_deep,
+            fill=theme.white,
+            align=resolve_table_align(cfg, PP_ALIGN.LEFT if c == 0 else PP_ALIGN.CENTER),
+            bottom_hex=theme.primary_main_hex,
+            bottom_w=19050,
+        )
+
+    labels = {
+        "ok": ("● 达标", theme.good_green),
+        "warn": ("● 临界", theme.primary_main),
+        "bad": ("● 未达标", theme.alert_red),
+        "na": ("—", theme.gray),
+    }
+
+    for ri, r in enumerate(shown):
+        is_last = ri == len(shown) - 1
+        raw_v = r[key_col] if key_col < len(r) else "—"
+        num_v = to_num(raw_v)
+        gap = None if num_v is None else ((target - num_v) if lower_better else (num_v - target))
+        st_key = _eval_light_state(num_v, target, lower_better)
+        st_txt, st_col = labels[st_key]
+        gap_txt = "—" if gap is None else f"{'+' if gap >= 0 else '−'}{fmt_num(abs(gap), 1)}"
+
+        row_vals = [r[0] if r else "—", raw_v or "—", f"{fmt_num(target, 1)}{suf}", gap_txt, st_txt]
+        for c, cell_txt in enumerate(row_vals):
+            if c in (3, 4) and st_key != "na":
+                fg = st_col
+            elif c == 1:
+                fg = theme.primary_deep
+            else:
+                fg = theme.text
+            style_clean_cell(
+                tbl.cell(ri + 1, c),
+                cell_txt,
+                theme=theme,
+                size_pt=fpt,
+                bold=c in (0, 1, 4),
+                color=fg,
+                fill=theme.white,
+                align=resolve_table_align(cfg, PP_ALIGN.LEFT if c == 0 else PP_ALIGN.CENTER),
+                bottom_hex=theme.primary_deep_hex if is_last else theme.line_light_hex,
+                bottom_w=15875 if is_last else 6350,
+            )
+
+    distribute_table_geometry(tbl, rw, rh, weights)

@@ -31,4 +31,11 @@
   /* Typography */
   --font-ui: "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-slide: "SimHei", "Heiti SC", "Hiragino Sans GB", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* Short aliases used across Data Studio & Photo Studio */
+  --pri: var(--theme-primary);
+  --pri-deep: var(--theme-deep);
+  --pri-tint: var(--theme-tint);
+  --border: var(--line);
+  --font-deck: var(--font-slide);
 }

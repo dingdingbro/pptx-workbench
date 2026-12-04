@@ -101,6 +101,8 @@ export function renderRichForStage(richHtml, fallbackPlain, scalePx = 0.75) {
   return sanitizeRichHtml(src, scalePx);
 }
 
+export const cleanRichOrPlain = renderRichForStage;
+
 /** Apply inline formatting (color, highlight, bold, italic, underline, deltaPt, clearAll) to current selection. */
 export function applySelectionFormat(editEl, opts, savedRangeRef) {
   if (!editEl) return false;

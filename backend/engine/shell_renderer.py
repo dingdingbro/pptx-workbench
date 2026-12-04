@@ -128,38 +128,44 @@ def update_cover_slide(
         apply_box_override(found["title"], ov, sw_cm, sh_cm)
 
     if found["presenter"] is not None:
-        ov = ovs.get("presenter")
-        align_ov = css_to_align(ov.get("align"), None) if isinstance(ov, dict) and ov.get("align") else None
-        txt = f"汇报人：{presenter}" if presenter and not presenter.startswith(("汇报人", "Presenter")) else presenter
-        replace_text_preserving_style(
-            found["presenter"],
-            txt,
-            theme=theme,
-            font_pt_override=ov_font_pt(ov),
-            rich_html=data.get("presenter_html"),
-            align_override=align_ov,
-            fallback_pt=18.0,
-            fallback_bold=False,
-            fallback_color=theme.subtext,
-        )
-        apply_box_override(found["presenter"], ov, sw_cm, sh_cm)
+        if bool(data.get("hide_presenter")):
+            found["presenter"]._element.getparent().remove(found["presenter"]._element)
+        else:
+            ov = ovs.get("presenter")
+            align_ov = css_to_align(ov.get("align"), None) if isinstance(ov, dict) and ov.get("align") else None
+            txt = f"汇报人：{presenter}" if presenter and not presenter.startswith(("汇报人", "Presenter")) else presenter
+            replace_text_preserving_style(
+                found["presenter"],
+                txt,
+                theme=theme,
+                font_pt_override=ov_font_pt(ov),
+                rich_html=data.get("presenter_html"),
+                align_override=align_ov,
+                fallback_pt=18.0,
+                fallback_bold=False,
+                fallback_color=theme.subtext,
+            )
+            apply_box_override(found["presenter"], ov, sw_cm, sh_cm)
 
     if found["date"] is not None:
-        ov = ovs.get("date")
-        align_ov = css_to_align(ov.get("align"), None) if isinstance(ov, dict) and ov.get("align") else None
-        txt = f"日期：{date_txt}" if date_txt and not date_txt.startswith(("日期", "Date")) else date_txt
-        replace_text_preserving_style(
-            found["date"],
-            txt,
-            theme=theme,
-            font_pt_override=ov_font_pt(ov),
-            rich_html=data.get("date_html"),
-            align_override=align_ov,
-            fallback_pt=18.0,
-            fallback_bold=False,
-            fallback_color=theme.subtext,
-        )
-        apply_box_override(found["date"], ov, sw_cm, sh_cm)
+        if bool(data.get("hide_date")):
+            found["date"]._element.getparent().remove(found["date"]._element)
+        else:
+            ov = ovs.get("date")
+            align_ov = css_to_align(ov.get("align"), None) if isinstance(ov, dict) and ov.get("align") else None
+            txt = f"日期：{date_txt}" if date_txt and not date_txt.startswith(("日期", "Date")) else date_txt
+            replace_text_preserving_style(
+                found["date"],
+                txt,
+                theme=theme,
+                font_pt_override=ov_font_pt(ov),
+                rich_html=data.get("date_html"),
+                align_override=align_ov,
+                fallback_pt=18.0,
+                fallback_bold=False,
+                fallback_color=theme.subtext,
+            )
+            apply_box_override(found["date"], ov, sw_cm, sh_cm)
 
 
 def compute_toc_grid_cm(
@@ -478,33 +484,36 @@ def prepare_content_slide(
     subtitle_html: Optional[str] = None,
     overrides: Optional[Dict[str, Any]] = None,
     hide_header: bool = False,
+    hide_title: bool = False,
+    hide_subtitle: bool = False,
     sw_cm: float = 33.8667,
     sh_cm: float = 19.05,
 ) -> float:
     """Prepare a content slide header, prevent xfrm cx=0 collapse, and return safe body_top_cm."""
     ovs = overrides or {}
+    eff_hide_title = bool(hide_header or hide_title)
+    eff_hide_sub = bool(hide_header or hide_subtitle)
+
     title_ph = None
     for sh in list(slide.shapes):
-        if sh.is_placeholder and sh.placeholder_format.idx == 0:
+        if not eff_hide_title and sh.is_placeholder and sh.placeholder_format.idx == 0:
             title_ph = sh
         else:
             sh._element.getparent().remove(sh._element)
 
-    if hide_header:
-        if title_ph is not None:
-            title_ph._element.getparent().remove(title_ph._element)
-        return 1.20
+    if eff_hide_title and eff_hide_sub:
+        return 1.45
 
     t_ov = ovs.get("title")
     t_pt = ov_font_pt(t_ov) or 24.0
-    t_src = clean_placeholder_text(title_html) or clean_placeholder_text(title)
+    t_src = "" if eff_hide_title else (clean_placeholder_text(title_html) or clean_placeholder_text(title))
     t_align = css_to_align(t_ov.get("align"), PP_ALIGN.LEFT) if isinstance(t_ov, dict) else PP_ALIGN.LEFT
 
     # Guard against python-pptx xfrm cx="0" bug on reused layout placeholders:
     # always ensure explicit non-zero left/top/width/height when modifying title_ph.
     def_tx, def_ty, def_tw, def_th = 1.30, 0.36, 28.50, 1.44
     est_th = max(def_th, min(3.40, est_rich_height_cm(t_src or "标题", def_tw, t_pt, line_spacing=1.18, pad_v=0.22)))
-    t_bottom = def_ty + est_th
+    t_bottom = 1.15 if eff_hide_title else (def_ty + est_th)
 
     if t_src:
         if title_ph is not None:
@@ -554,16 +563,16 @@ def prepare_content_slide(
             t_bottom = tb.top.cm + tb.height.cm
     elif title_ph is not None:
         title_ph._element.getparent().remove(title_ph._element)
-        t_bottom = 2.00
+        t_bottom = 1.45 if eff_hide_title else 2.00
 
-    body_top = max(2.45, t_bottom + 0.30)
+    body_top = max(1.45 if eff_hide_title else 2.35, t_bottom + 0.30)
 
-    s_src = clean_placeholder_text(subtitle_html) or clean_placeholder_text(subtitle)
+    s_src = "" if eff_hide_sub else (clean_placeholder_text(subtitle_html) or clean_placeholder_text(subtitle))
     if s_src:
         s_ov = ovs.get("subtitle")
         s_pt = ov_font_pt(s_ov) or 14.5
         s_align = css_to_align(s_ov.get("align"), PP_ALIGN.LEFT) if isinstance(s_ov, dict) else PP_ALIGN.LEFT
-        s_y = max(2.36, t_bottom + 0.20)
+        s_y = max(1.30 if eff_hide_title else 2.36, t_bottom + 0.20)
         est_sh = max(0.82, min(2.40, est_rich_height_cm(s_src, 30.8, s_pt, line_spacing=1.20, pad_v=0.16)))
         sb = add_rich_html_textbox(
             slide,
@@ -585,4 +594,6 @@ def prepare_content_slide(
         apply_box_override(sb, s_ov, sw_cm, sh_cm)
         body_top = max(body_top, sb.top.cm + sb.height.cm + 0.24)
 
+    if eff_hide_sub or eff_hide_title:
+        return max(1.45, min(6.20, body_top))
     return max(3.40, min(6.20, body_top))

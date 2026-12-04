@@ -31,6 +31,13 @@
   flex-direction: row;
   gap: 8px;
 }
+.ph-card.is-frameless,
+.ph-theme-box.is-frameless {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
 .ph-card-hdr {
   font-size: 11px;
   font-weight: 700;

@@ -239,13 +239,14 @@ def write_rich_html_into_tf(
         p = tf.paragraphs[0] if pi == 0 else tf.add_paragraph()
         if orig_align is not None:
             p.alignment = orig_align
+        eff_exempt = indent_exempt or (orig_align in (PP_ALIGN.CENTER, PP_ALIGN.RIGHT))
         apply_para_typography(
             p,
             default_pt,
             line_spacing=line_spacing,
             indent_em=indent_em,
             space_after_pt=space_after_pt if pi < len(paras) - 1 else 0.0,
-            exempt=indent_exempt,
+            exempt=eff_exempt,
         )
         if not runs:
             r = p.add_run()
@@ -330,8 +331,9 @@ def render_extra_textboxes(
         title_s = clean_placeholder_text(tb.get("title"))
         body_html = clean_placeholder_text(tb.get("text_html"))
         body_s = clean_placeholder_text(tb.get("text"))
+        is_annot = tb.get("role") == "data_annot" or tb.get("id") == "data_annot"
         # Skip empty data annotation boxes cleanly
-        if tb.get("role") == "data_annot" and not (body_html or body_s):
+        if is_annot and not (body_html or body_s):
             continue
         if not (title_html or title_s or body_html or body_s):
             continue
@@ -350,12 +352,19 @@ def render_extra_textboxes(
         valign = css_to_valign(tb.get("valign"), MSO_ANCHOR.TOP)
 
         bid = f"etb:{tb.get('id', '')}"
-        role = "annot" if tb.get("role") == "data_annot" else "etb_body"
+        role = "annot" if is_annot else "etb_body"
         typo = resolve_typography(draft, cfg, bid, role, obj=tb)
-        # Large display textboxes (>24pt, e.g. section headers) are exempt from first-line indent
-        indent_exempt = font_pt >= 24.0 or style == "transparent"
+        # Large display textboxes (>24pt), transparent boxes, and centered/right-aligned paragraphs are exempt from first-line indent
+        indent_exempt = (
+            font_pt >= 24.0
+            or style == "transparent"
+            or bool(tb.get("frameless"))
+            or align in (PP_ALIGN.CENTER, PP_ALIGN.RIGHT)
+        )
 
-        if style in ("tint", "peach"):
+        if bool(tb.get("frameless")) or style == "transparent":
+            style = "transparent"
+        elif style in ("tint", "peach"):
             add_rect(slide, x, y, w, h, fill=theme.tint_bg, border=theme.tint_line, border_pt=0.85, rounded=True, radius=0.05)
         elif style == "accent_bar":
             add_rect(slide, x, y, w, h, fill=theme.white, border=theme.border, border_pt=0.75, rounded=True, radius=0.05)

@@ -36,7 +36,7 @@ export function buildInteractiveBoxHtml(opts) {
     .join(" ");
 
   return `<div class="${cls}" data-box-id="${escapeHtml(id)}" data-box-label="${escapeHtml(label)}" data-box-pt="${rect.font_pt || ""}" style="left:${rect.x}%;top:${rect.y}%;width:${rect.w}%;height:${rect.h}%">
-    ${isPresent ? "" : `<span class="ibox-grip" data-drag-grip="1" title="按住拖动整框">⠿ ${escapeHtml(label)}</span>${DRAG_EDGES_HTML}`}
+    ${isPresent ? "" : `<span class="ibox-grip" data-drag-grip="1" title="按住拖动整框（${escapeHtml(label)}）">⠿<span class="ibox-grip-lbl"> ${escapeHtml(label)}</span></span>${DRAG_EDGES_HTML}`}
     ${innerHtml}
     ${isPresent ? "" : HANDLES_HTML}
   </div>`;

@@ -89,21 +89,23 @@ export function renderPhotoStageHtml(slide, ctx) {
   const gapPct = Math.max(0.6, Math.min(5.0, ((Number(slide.card_gap_cm) || 0.56) / 33.8667) * 100));
   const parts = [];
 
-  // Title & Subtitle
-  const tRect = Object.assign({ x: 3.8, y: 4.0, w: 92.4, h: 7.4, font_pt: 24, align: "left" }, ovs.title || {});
-  const tPx = Math.max(14, Math.round((tRect.font_pt || 24) * scalePx * 1.15));
-  parts.push(
-    buildInteractiveBoxHtml({
-      id: "title",
-      label: "页面标题",
-      rect: tRect,
-      isPresent,
-      innerHtml: `<div class="ibox-ed" contenteditable="${!isPresent}" data-rich-field="title_html" data-base-pt="${tRect.font_pt || 24}" style="font-size:${tPx}px;font-weight:700;text-align:${tRect.align || "left"};color:var(--text)">${cleanRichOrPlain(slide.title_html, slide.title || "现场图文实拍复盘")}</div>`,
-    })
-  );
+  // Title & Subtitle (with modular hide & vertical space reclamation)
+  if (!slide.hide_header && !slide.hide_title) {
+    const tRect = Object.assign({ x: 3.8, y: 4.0, w: 92.4, h: 7.4, font_pt: 24, align: "left" }, ovs.title || {});
+    const tPx = Math.max(14, Math.round((tRect.font_pt || 24) * scalePx * 1.15));
+    parts.push(
+      buildInteractiveBoxHtml({
+        id: "title",
+        label: "页面标题",
+        rect: tRect,
+        isPresent,
+        innerHtml: `<div class="ibox-ed" contenteditable="${!isPresent}" data-rich-field="title_html" data-base-pt="${tRect.font_pt || 24}" style="font-size:${tPx}px;font-weight:700;text-align:${tRect.align || "left"};color:var(--text)">${cleanRichOrPlain(slide.title_html, slide.title || "现场图文实拍复盘")}</div>`,
+      })
+    );
+  }
 
-  if (slide.subtitle || slide.subtitle_html || !isPresent) {
-    const sRect = Object.assign({ x: 3.8, y: 11.4, w: 92.4, h: 4.8, font_pt: 13.5, align: "left" }, ovs.subtitle || {});
+  if (!slide.hide_header && !slide.hide_subtitle && (slide.subtitle || slide.subtitle_html || !isPresent)) {
+    const sRect = Object.assign({ x: 3.8, y: slide.hide_title ? 6.2 : 11.4, w: 92.4, h: 4.8, font_pt: 13.5, align: "left" }, ovs.subtitle || {});
     const sPx = Math.max(10, Math.round((sRect.font_pt || 13.5) * scalePx * 1.15));
     parts.push(
       buildInteractiveBoxHtml({
@@ -116,46 +118,52 @@ export function renderPhotoStageHtml(slide, ctx) {
     );
   }
 
-  const safeTop = 18.2;
+  const safeTop = (slide.hide_header || (slide.hide_title && slide.hide_subtitle)) ? 7.6 : (slide.hide_subtitle || slide.hide_title ? 13.0 : 18.2);
   const safeBot = 93.2;
   const fullW = 92.4;
   const typo = getGlobalTypo(state.draft);
+  const isCardFl = (k) => Boolean(slide.hide_frame || ovs[k]?.frameless);
 
   if (lay === "photo_single_deep") {
     const it = items[0];
-    const lw = (fullW - gapPct) * 0.5;
-    const rw = fullW - gapPct - lw;
+    const hidePhoto = Boolean(slide.hide_deep_photo || slide.hide_warn_photo);
+    const lw = hidePhoto ? 0 : (fullW - gapPct) * 0.5;
+    const rw = hidePhoto ? fullW : fullW - gapPct - lw;
     const cRect = Object.assign({ x: 3.8, y: safeTop, w: lw, h: safeBot - safeTop }, ovs.card_0 || {});
-    const dRect = Object.assign({ x: 3.8 + lw + gapPct, y: safeTop, w: rw, h: safeBot - safeTop, font_pt: 13 }, ovs.detail_0 || {});
+    const dRect = Object.assign({ x: hidePhoto ? 3.8 : 3.8 + lw + gapPct, y: safeTop, w: rw, h: safeBot - safeTop, font_pt: 13, align: "left" }, ovs.detail_0 || {});
     const dPx = Math.max(10, Math.round((dRect.font_pt || 13) * scalePx * 1.15));
     const defaultDet = `<b>${escapeHtml(it.tag || "重点案例")} · ${escapeHtml(it.subtitle || "")}</b><br><br><b>现场情况：</b>${escapeHtml(it.summary || "")}<br><br><b>改进 / 落地方案：</b>${escapeHtml(it.action || "")}`;
+    const detFl = isCardFl("detail_0") || isCardFl("card_0");
 
-    parts.push(
-      buildInteractiveBoxHtml({
-        id: "card_0",
-        label: "主图照片",
-        rect: cRect,
-        isPresent,
-        innerHtml: `<div class="ph-card">${_renderImgSlot(it, 0, it.photo_slot || "before", "", "", fitMode, isPresent)}</div>`,
-      })
-    );
+    if (!hidePhoto) {
+      parts.push(
+        buildInteractiveBoxHtml({
+          id: "card_0",
+          label: "主图照片",
+          rect: cRect,
+          isPresent,
+          innerHtml: `<div class="ph-card"${isCardFl("card_0") ? ' style="background:transparent;border:none;box-shadow:none;padding:0"' : ""}>${_renderImgSlot(it, 0, it.photo_slot || "before", "", "", fitMode, isPresent)}</div>`,
+        })
+      );
+    }
     parts.push(
       buildInteractiveBoxHtml({
         id: "detail_0",
         label: "深度说明卡",
         rect: dRect,
         isPresent,
-        extraClass: "ibox-etb etb-accent",
-        innerHtml: `<div class="etb-inner"><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="photo_detail:0" data-base-pt="${dRect.font_pt || 13}" style="font-size:${dPx}px;line-height:${typo.line_spacing}">${cleanRichOrPlain(it.detail_html, "") || defaultDet}</div></div>`,
+        extraClass: detFl ? "ibox-etb etb-trans" : "ibox-etb etb-accent",
+        innerHtml: `<div class="etb-inner" style="text-align:${dRect.align || "left"}"><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="photo_detail:0" data-base-pt="${dRect.font_pt || 13}" style="font-size:${dPx}px;line-height:${typo.line_spacing}">${cleanRichOrPlain(it.detail_html, "") || defaultDet}</div></div>`,
       })
     );
   } else if (lay === "photo_before_after") {
     const it = items[0];
     const cw = (fullW - gapPct) / 2;
-    const cardH = 56.0;
+    const hideBa = Boolean(slide.hide_theme_box);
+    const cardH = hideBa ? safeBot - safeTop : 56.0;
     const r0 = Object.assign({ x: 3.8, y: safeTop, w: cw, h: cardH }, ovs.card_0 || {});
     const r1 = Object.assign({ x: 3.8 + cw + gapPct, y: safeTop, w: cw, h: cardH }, ovs.card_1 || {});
-    const barRect = Object.assign({ x: 3.8, y: safeTop + cardH + 2.0, w: fullW, h: safeBot - (safeTop + cardH + 2.0), font_pt: 12.5 }, ovs.ba_summary || {});
+    const barRect = Object.assign({ x: 3.8, y: safeTop + cardH + 2.0, w: fullW, h: Math.max(10, safeBot - (safeTop + cardH + 2.0)), font_pt: 12.5 }, ovs.ba_summary || {});
     const bPx = Math.max(10, Math.round((barRect.font_pt || 12.5) * scalePx * 1.15));
     const defBa = `<b>${escapeHtml(it.tag || "优化对比")}</b>：${escapeHtml(it.summary || "左图为改进前现状，右图为落地改进后效果")} · <b>措施：</b>${escapeHtml(it.action || "标准化固化")}`;
 
@@ -165,7 +173,7 @@ export function renderPhotoStageHtml(slide, ctx) {
         label: "对比前照片",
         rect: r0,
         isPresent,
-        innerHtml: `<div class="ph-card">${_renderImgSlot(it, 0, "before", "改善前 BEFORE", "is-before", fitMode, isPresent)}</div>`,
+        innerHtml: `<div class="ph-card"${isCardFl("card_0") ? ' style="background:transparent;border:none;box-shadow:none;padding:0"' : ""}>${_renderImgSlot(it, 0, "before", "改善前 BEFORE", "is-before", fitMode, isPresent)}</div>`,
       })
     );
     parts.push(
@@ -174,32 +182,35 @@ export function renderPhotoStageHtml(slide, ctx) {
         label: "对比后照片",
         rect: r1,
         isPresent,
-        innerHtml: `<div class="ph-card">${_renderImgSlot(it, 0, "after", "改善后 AFTER", "is-after", fitMode, isPresent)}</div>`,
+        innerHtml: `<div class="ph-card"${isCardFl("card_1") ? ' style="background:transparent;border:none;box-shadow:none;padding:0"' : ""}>${_renderImgSlot(it, 0, "after", "改善后 AFTER", "is-after", fitMode, isPresent)}</div>`,
       })
     );
-    parts.push(
-      buildInteractiveBoxHtml({
-        id: "ba_summary",
-        label: "对比总结栏",
-        rect: barRect,
-        isPresent,
-        innerHtml: `<div class="ph-ba-bar"><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="photo_ba:0" data-base-pt="${barRect.font_pt || 12.5}" style="font-size:${bPx}px;line-height:${typo.line_spacing}">${cleanRichOrPlain(it.ba_html, "") || defBa}</div></div>`,
-      })
-    );
+    if (!hideBa) {
+      parts.push(
+        buildInteractiveBoxHtml({
+          id: "ba_summary",
+          label: "对比总结栏",
+          rect: barRect,
+          isPresent,
+          innerHtml: `<div class="ph-ba-bar"${slide.theme_style === "transparent" || isCardFl("ba_summary") ? ' style="background:transparent;border:none"' : ""}><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="photo_ba:0" data-base-pt="${barRect.font_pt || 12.5}" style="font-size:${bPx}px;line-height:${typo.line_spacing}">${cleanRichOrPlain(it.ba_html, "") || defBa}</div></div>`,
+        })
+      );
+    }
   } else if (lay === "photo_theme_2" || lay === "photo_theme_3") {
     const nCols = lay === "photo_theme_2" ? 2 : 3;
-    const hasTheme = Boolean(slide.theme_text || slide.theme_html || !isPresent);
+    const hasTheme = !slide.hide_theme_box && Boolean(slide.theme_text || slide.theme_html || !isPresent);
     let cardY = safeTop;
     if (hasTheme) {
-      const thRect = Object.assign({ x: 3.8, y: safeTop, w: fullW, h: 12.0, font_pt: 12.5 }, ovs.theme_box || {});
+      const thRect = Object.assign({ x: 3.8, y: safeTop, w: fullW, h: 12.0, font_pt: 12.5, align: "left" }, ovs.theme_box || {});
       const thPx = Math.max(10, Math.round((thRect.font_pt || 12.5) * scalePx * 1.15));
+      const thTrans = slide.theme_style === "transparent" || isCardFl("theme_box");
       parts.push(
         buildInteractiveBoxHtml({
           id: "theme_box",
           label: "顶部主题总结",
           rect: thRect,
           isPresent,
-          innerHtml: `<div class="ph-theme-box"><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="theme_html" data-base-pt="${thRect.font_pt || 12.5}" data-placeholder="点击填写本页主题总结（多行时导出自动下推卡片防重叠）…" style="font-size:${thPx}px;line-height:${typo.line_spacing}">${cleanRichOrPlain(slide.theme_html, slide.theme_text || "")}</div></div>`,
+          innerHtml: `<div class="ph-theme-box"${thTrans ? ' style="background:transparent;border:none;box-shadow:none"' : ""}><div class="etb-body" contenteditable="${!isPresent}" data-rich-field="theme_html" data-base-pt="${thRect.font_pt || 12.5}" data-placeholder="点击填写本页主题总结（多行时导出自动下推卡片防重叠）…" style="font-size:${thPx}px;text-align:${thRect.align || "left"};line-height:${typo.line_spacing}">${cleanRichOrPlain(slide.theme_html, slide.theme_text || "")}</div></div>`,
         })
       );
       cardY = thRect.y + thRect.h + 1.8;
@@ -215,9 +226,11 @@ export function renderPhotoStageHtml(slide, ctx) {
       const r = Object.assign(defR, ovs[`card_${i}`] || {});
       const cPt = Number(ovs[`card_${i}`]?.font_pt || slide.card_font_pt || (nCols === 2 ? 12 : 11));
       const cPx = Math.max(9.5, Math.round(cPt * scalePx * 1.12));
+      const cAln = ovs[`card_${i}`]?.align || "left";
+      const fl = isCardFl(`card_${i}`);
       const hdrHtml = it.hide_card_header
         ? ""
-        : `<div class="ph-card-hdr" contenteditable="${!isPresent}" data-rich-field="photo_hdr:${i}" data-base-pt="${cPt}" style="font-size:${cPx}px">${cleanRichOrPlain(it.header_html, "") || _defaultCardHeaderHtml(it, i)}</div>`;
+        : `<div class="ph-card-hdr" contenteditable="${!isPresent}" data-rich-field="photo_hdr:${i}" data-base-pt="${cPt}" style="font-size:${cPx}px;text-align:${cAln}">${cleanRichOrPlain(it.header_html, "") || _defaultCardHeaderHtml(it, i)}</div>`;
 
       parts.push(
         buildInteractiveBoxHtml({
@@ -225,7 +238,7 @@ export function renderPhotoStageHtml(slide, ctx) {
           label: `照片卡 ${i + 1}`,
           rect: r,
           isPresent,
-          innerHtml: `<div class="ph-card">${hdrHtml}${_renderImgSlot(it, i, it.photo_slot || "before", "", "", fitMode, isPresent)}</div>`,
+          innerHtml: `<div class="ph-card"${fl ? ' style="background:transparent;border:none;box-shadow:none;padding:0"' : ""}>${hdrHtml}${_renderImgSlot(it, i, it.photo_slot || "before", "", "", fitMode, isPresent)}</div>`,
         })
       );
     }
@@ -245,6 +258,8 @@ export function renderPhotoStageHtml(slide, ctx) {
       const r = Object.assign(defR, ovs[`card_${i}`] || {});
       const cPt = Number(ovs[`card_${i}`]?.font_pt || slide.card_font_pt || 11);
       const cPx = Math.max(9.5, Math.round(cPt * scalePx * 1.1));
+      const cAln = ovs[`card_${i}`]?.align || "left";
+      const fl = isCardFl(`card_${i}`);
       const defCard = `<span data-color="#1D4ED8" style="color:var(--pri-deep)"><b>${escapeHtml(it.tag || `案例 ${i + 1}`)}</b></span><br><b>${escapeHtml(it.subtitle || "")}</b><br>${escapeHtml(it.summary || "")}<br><span style="color:#64748b">措施：${escapeHtml(it.action || "")}</span>`;
 
       parts.push(
@@ -253,9 +268,9 @@ export function renderPhotoStageHtml(slide, ctx) {
           label: `图文卡 ${i + 1}`,
           rect: r,
           isPresent,
-          innerHtml: `<div class="ph-card is-grid4">
+          innerHtml: `<div class="ph-card is-grid4"${fl ? ' style="background:transparent;border:none;box-shadow:none"' : ""}>
             ${_renderImgSlot(it, i, it.photo_slot || "before", "", "", fitMode, isPresent)}
-            <div class="ph-grid4-txt" contenteditable="${!isPresent}" data-rich-field="photo_card:${i}" data-base-pt="${cPt}" style="font-size:${cPx}px">${cleanRichOrPlain(it.card_html, "") || defCard}</div>
+            <div class="ph-grid4-txt" contenteditable="${!isPresent}" data-rich-field="photo_card:${i}" data-base-pt="${cPt}" style="font-size:${cPx}px;text-align:${cAln}">${cleanRichOrPlain(it.card_html, "") || defCard}</div>
           </div>`,
         })
       );
@@ -346,9 +361,13 @@ export function renderPhotoControlsHtml(slide) {
     <span class="mono-tag">${fpt}pt</span>
     <button type="button" class="btn btn-xs" data-photo-fpt="1">A+</button>
     <span class="ed-sep"></span>
+    <label class="chk-mini"><input type="checkbox" id="chkPhHideSub" ${slide.hide_subtitle ? "checked" : ""} /><span>隐副标题</span></label>
+    ${["photo_before_after", "photo_theme_2", "photo_theme_3"].includes(slide.layout || "photo_theme_2") ? `<label class="chk-mini"><input type="checkbox" id="chkPhHideTheme" ${slide.hide_theme_box ? "checked" : ""} /><span>隐摘要框</span></label>` : ""}
+    ${slide.layout === "photo_single_deep" ? `<label class="chk-mini"><input type="checkbox" id="chkPhHideDeepPic" ${slide.hide_deep_photo ? "checked" : ""} /><span>隐照片(全宽文字)</span></label>` : ""}
+    <label class="chk-mini"><input type="checkbox" id="chkPhFrameless" ${slide.hide_frame ? "checked" : ""} /><span>无外框</span></label>
     <label class="chk-mini" title="启用后，拖拽行底边或输入卡片详解时，同行照片与下方详解自动联动对齐">
       <input type="checkbox" id="chkPhotoLinkage" ${state.photoLinkage !== false ? "checked" : ""} />
-      <span>同行详解与照片统一联动</span>
+      <span>同行联动</span>
     </label>
     <span class="sp"></span>
     <button type="button" class="btn btn-xs" id="btnAddPhotoDetail">+ 照片下方加详解</button>

@@ -11,6 +11,7 @@
   width: 100%;
   aspect-ratio: 16 / 9;
   background: #ffffff;
+  color: var(--text);
   border: 1px solid #c9c5bc;
   box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
   overflow: hidden;
@@ -99,7 +100,16 @@
   z-index: 35;
   user-select: none;
 }
-.ibox.is-top-near .ibox-grip { top: auto; bottom: -20px; border-radius: 0 0 3px 3px; }
+/* When near slide top, place compact grip on outside-left so it never overlaps boxes below */
+.ibox.is-top-near .ibox-grip {
+  top: -1px;
+  bottom: auto;
+  left: auto;
+  right: 100%;
+  padding: 0 4px;
+  border-radius: 3px 0 0 3px;
+}
+.ibox.is-top-near .ibox-grip .ibox-grip-lbl { display: none; }
 .ibox.is-sel .ibox-grip { display: inline-block; }
 .ibox.is-dragging .ibox-grip { cursor: grabbing; }
 
@@ -220,9 +230,24 @@
   overflow: hidden; display: flex; align-items: center; justify-content: center;
 }
 .fimg-frame.is-fit-stretch { border: 0; background: transparent; }
+.fimg-frame.is-frameless { border: 0; background: transparent; box-shadow: none; }
 .fimg-frame img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; }
 .fimg-frame.is-fit-stretch img { width: 100%; height: 100%; object-fit: fill; }
 .fimg-frame.is-fit-cover img { width: 100%; height: 100%; object-fit: cover; }
+
+/* Data / Extra Textbox style variants */
+.ibox-etb .etb-inner {
+  width: 100%; height: 100%;
+  padding: 7px 11px;
+  display: flex; flex-direction: column; gap: 3px;
+  overflow: hidden; border-radius: 6px;
+}
+.ibox-etb.etb-card .etb-inner { background: #fff; border: 1px solid #e4e2dd; }
+.ibox-etb.etb-tint .etb-inner { background: var(--theme-tint); border: 1px solid var(--theme-tint-line); }
+.ibox-etb.etb-accent .etb-inner { background: #fff; border: 1px solid #e4e2dd; border-left: 4px solid var(--theme-primary); }
+.ibox-etb.etb-trans .etb-inner { background: transparent; border: 0; padding: 2px 4px; }
+.ibox-etb .etb-ttl { font-weight: 800; color: var(--theme-deep); outline: none; }
+.ibox-etb .etb-body { flex: 1; min-height: 0; outline: none; }
 
 /* Presentation / Fullscreen clean mode: zero borders, handles, placeholders, ghost slots */
 .stage.is-present .ibox { border-color: transparent !important; background: transparent !important; pointer-events: none; }

@@ -1,6 +1,102 @@
-/** Single-slide Multi-Table Composer (stack_v / split_h / row_3 / grid_4), Merge/Split slides & clean data_annot removal. */
+/** Single-slide Multi-Table Composer (stack_v / split_h / row_3 / grid_4), Split-Ratio Math, Lossless Merge/Split & Dockable Annot. */
 import { $, escapeHtml, showToast, uid } from "../core/events.js";
 import { markDirty, state } from "../core/store.js";
+import { extractAttFlags } from "./data-attachments.js";
+
+export const BUILTIN_EXPLANATION_VARIANTS = new Set([
+  "kpi_rank_table",
+  "ins_chart_points",
+  "ins_stacked_alert",
+]);
+
+export function blockHasInternalExplanation(blk) {
+  if (!blk) return false;
+  const att = extractAttFlags(blk);
+  if (att && (att.side || att.points)) return true;
+  if (!blk.hide_builtin_box && BUILTIN_EXPLANATION_VARIANTS.has(blk.variant)) return true;
+  return false;
+}
+
+export function slideHasInternalExplanation(slide) {
+  return getSlideBlocks(slide).some((b) => blockHasInternalExplanation(b));
+}
+
+const BLOCK_DATA_KEYS = [
+  "variant",
+  "headers",
+  "rows",
+  "highlight_col",
+  "summary_mode",
+  "show_summary_row",
+  "target_value",
+  "table_font_pt",
+  "table_align",
+  "chart_show_labels",
+  "chart_show_table",
+  "chart_gradient",
+  "show_data_labels",
+  "show_data_table",
+  "use_gradient",
+  "x_axis_label",
+  "y_axis_label",
+  "col_widths",
+  "hidden_cols",
+  "sort",
+  "col_align",
+  "attachments",
+  "att",
+  "hide_frame",
+  "hide_builtin_box",
+  "series_colors",
+  "num_format",
+  "kpis",
+  "points",
+  "side_title",
+  "side_text",
+  "alert_text",
+  "extra_title",
+  "extra_desc",
+  "data_source",
+  "source_sig",
+  "source_edited",
+];
+
+function _deepCopy(val) {
+  return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+}
+
+export function cloneBlockDataFrom(src, subtitleFallback = "数据块") {
+  // Never copy a slide-level instruction subtitle (e.g. "右侧栏支持...") into a sub-block header!
+  const isSlideSrc = Boolean(src && src.kind === "data_sheet");
+  const cleanSub = isSlideSrc
+    ? src?.data_source?.label || src?.title || subtitleFallback
+    : src?.subtitle || src?.data_source?.label || src?.title || subtitleFallback;
+  const out = {
+    id: src?.id || uid("blk"),
+    subtitle: cleanSub,
+    variant: src?.variant || "tbl_three_line",
+    headers: _deepCopy(src?.headers || []),
+    rows: _deepCopy(src?.rows || []),
+    summary_mode: src?.summary_mode || "none",
+    table_align: src?.table_align || "auto",
+  };
+  BLOCK_DATA_KEYS.forEach((k) => {
+    if (src && src[k] !== undefined) {
+      out[k] = _deepCopy(src[k]);
+    }
+  });
+  return out;
+}
+
+export function applyBlockDataToSlideRoot(slide, blk) {
+  BLOCK_DATA_KEYS.forEach((k) => {
+    if (blk[k] !== undefined) {
+      slide[k] = _deepCopy(blk[k]);
+    } else {
+      delete slide[k];
+    }
+  });
+}
 
 export function isMultiBlockSlide(slide) {
   return Array.isArray(slide?.sub_blocks) && slide.sub_blocks.length >= 2;
@@ -22,21 +118,9 @@ export function getActiveDataBlock(slide) {
 export function ensureSubBlocksArray(slide) {
   if (!slide) return [];
   if (Array.isArray(slide.sub_blocks) && slide.sub_blocks.length) return slide.sub_blocks;
-  const first = {
-    id: uid("blk"),
-    subtitle: slide.title || "数据块 1",
-    variant: slide.variant || "tbl_three_line",
-    headers: JSON.parse(JSON.stringify(slide.headers || [])),
-    rows: JSON.parse(JSON.stringify(slide.rows || [])),
-    highlight_col: slide.highlight_col ?? null,
-    summary_mode: slide.summary_mode || "none",
-    target_value: slide.target_value ?? null,
-    table_font_pt: slide.table_font_pt ?? null,
-    table_align: slide.table_align || "auto",
-    chart_show_labels: slide.chart_show_labels,
-    chart_show_table: slide.chart_show_table,
-    chart_gradient: slide.chart_gradient,
-  };
+  const first = cloneBlockDataFrom(slide, "数据块 1");
+  first.id = uid("blk");
+  first.subtitle = slide?.data_source?.label || "数据块 1";
   slide.sub_blocks = [first];
   return slide.sub_blocks;
 }
@@ -50,6 +134,58 @@ export function syncPrimaryFromSubBlock0(slide) {
   slide.variant = b0.variant;
 }
 
+export function resolveSplitLayout(slide, n = null) {
+  const cnt = n ?? getSlideBlocks(slide).length;
+  if (cnt <= 1) return "single";
+  const raw = slide?.multi_layout || (cnt === 2 ? "split_h" : cnt === 3 ? "row_3" : "grid_4");
+  if (cnt === 2) return raw === "stack_v" ? "stack_v" : "split_h";
+  if (cnt === 3) return raw === "grid_4" ? "grid_4" : "row_3";
+  return "grid_4";
+}
+
+function _autoStackVRatios(slide) {
+  const blocks = getSlideBlocks(slide);
+  if (blocks.length < 2) return [0.5, 0.5];
+  const weight = (b) => {
+    const r = Math.max(2, Math.min(10, (b?.rows || []).length || 3));
+    const att = extractAttFlags(b);
+    const txtLines = b?.side_text ? Math.min(4, Math.max(1, String(b.side_text).split(/\r?\n/).length)) : 1;
+    return r + 1.4 + (att?.kpi ? 1.8 : 0) + (att?.side || att?.points ? 1.3 + (txtLines - 1) * 0.55 : 0);
+  };
+  const w0 = weight(blocks[0]);
+  const w1 = weight(blocks[1]);
+  const r0 = Math.max(0.42, Math.min(0.58, w0 / Math.max(1, w0 + w1)));
+  return [r0, 1 - r0];
+}
+
+export function getSplitRatios(slide, n = null) {
+  const cnt = n ?? getSlideBlocks(slide).length;
+  const lay = resolveSplitLayout(slide, cnt);
+  const need = lay === "row_3" ? 3 : 2;
+  const def = lay === "row_3" ? [1 / 3, 1 / 3, 1 / 3] : lay === "stack_v" ? _autoStackVRatios(slide) : [0.5, 0.5];
+  const sr = slide?.split_ratio;
+  if (!sr || sr.lay !== lay || !Array.isArray(sr.r) || sr.r.length !== need) return def;
+  const vals = sr.r.map((x) => Math.max(0.15, Number(x) || 0));
+  const sum = vals.reduce((a, b) => a + b, 0);
+  return sum > 0 ? vals.map((v) => v / sum) : def;
+}
+
+export function buildMultiGridStyle(slide, n = null) {
+  const cnt = n ?? getSlideBlocks(slide).length;
+  const lay = resolveSplitLayout(slide, cnt);
+  const r = getSplitRatios(slide, cnt);
+  if (lay === "split_h") {
+    return `grid-template-columns:${(r[0] * 100).toFixed(2)}fr ${(r[1] * 100).toFixed(2)}fr;grid-template-rows:1fr`;
+  }
+  if (lay === "stack_v") {
+    return `grid-template-columns:1fr;grid-template-rows:${(r[0] * 100).toFixed(2)}fr ${(r[1] * 100).toFixed(2)}fr`;
+  }
+  if (lay === "row_3") {
+    return `grid-template-columns:${r.map((v) => `${(v * 100).toFixed(2)}fr`).join(" ")};grid-template-rows:1fr`;
+  }
+  return `grid-template-columns:${(r[0] * 100).toFixed(2)}fr ${(r[1] * 100).toFixed(2)}fr;grid-template-rows:1fr 1fr`;
+}
+
 export function addSubBlockToSlide(slide, preset = null) {
   const blocks = ensureSubBlocksArray(slide);
   if (blocks.length >= 4) {
@@ -57,7 +193,7 @@ export function addSubBlockToSlide(slide, preset = null) {
     return false;
   }
   const nb = preset
-    ? Object.assign({ id: uid("blk") }, JSON.parse(JSON.stringify(preset)))
+    ? Object.assign(cloneBlockDataFrom(preset, `数据块 ${blocks.length + 1}`), { id: uid("blk") })
     : {
         id: uid("blk"),
         subtitle: `数据块 ${blocks.length + 1}`,
@@ -79,7 +215,11 @@ export function addSubBlockToSlide(slide, preset = null) {
   } else if (blocks.length === 4) {
     slide.multi_layout = "grid_4";
   }
+  delete slide.split_ratio;
   state.activeSubBlockIdx = blocks.length - 1;
+  state.selDataCol = null;
+  state.selAtt = null;
+  syncSingleExplanationBar(slide, { silent: true });
   markDirty({ immediate: true });
   return true;
 }
@@ -87,18 +227,10 @@ export function addSubBlockToSlide(slide, preset = null) {
 export function removeSubBlockAt(slide, idx) {
   if (!isMultiBlockSlide(slide)) return;
   slide.sub_blocks.splice(idx, 1);
+  delete slide.split_ratio;
   if (slide.sub_blocks.length === 1) {
     const only = slide.sub_blocks[0];
-    Object.assign(slide, {
-      variant: only.variant,
-      headers: only.headers,
-      rows: only.rows,
-      highlight_col: only.highlight_col,
-      summary_mode: only.summary_mode,
-      target_value: only.target_value,
-      table_font_pt: only.table_font_pt,
-      table_align: only.table_align,
-    });
+    applyBlockDataToSlideRoot(slide, only);
     delete slide.sub_blocks;
     delete slide.multi_layout;
     state.activeSubBlockIdx = 0;
@@ -106,7 +238,20 @@ export function removeSubBlockAt(slide, idx) {
     state.activeSubBlockIdx = Math.max(0, Math.min(slide.sub_blocks.length - 1, idx - 1));
     syncPrimaryFromSubBlock0(slide);
   }
+  state.selDataCol = null;
+  state.selAtt = null;
   markDirty({ immediate: true });
+}
+
+export function moveSubBlockOrder(slide, idx, dir) {
+  if (!isMultiBlockSlide(slide)) return false;
+  const tgt = idx + dir;
+  if (tgt < 0 || tgt >= slide.sub_blocks.length) return false;
+  [slide.sub_blocks[idx], slide.sub_blocks[tgt]] = [slide.sub_blocks[tgt], slide.sub_blocks[idx]];
+  state.activeSubBlockIdx = tgt;
+  syncPrimaryFromSubBlock0(slide);
+  markDirty({ immediate: true });
+  return true;
 }
 
 export function splitMultiBlockSlideBack(slide) {
@@ -115,43 +260,33 @@ export function splitMultiBlockSlideBack(slide) {
   const curIdx = slides.findIndex((x) => x.id === slide.id);
   if (curIdx < 0) return 0;
 
-  const blocks = slide.sub_blocks.slice();
-  // Keep block 0 in current slide
+  const blocks = slide.sub_blocks.map((b, i) => cloneBlockDataFrom(b, `拆分数据页 ${i + 1}`));
   const b0 = blocks[0];
-  Object.assign(slide, {
-    title: b0.subtitle || slide.title,
-    variant: b0.variant || "tbl_three_line",
-    headers: b0.headers || [],
-    rows: b0.rows || [],
-    highlight_col: b0.highlight_col ?? null,
-    summary_mode: b0.summary_mode || "none",
-    target_value: b0.target_value ?? null,
-    table_font_pt: b0.table_font_pt ?? null,
-    table_align: b0.table_align || "auto",
-  });
+  slide.title = b0.subtitle || slide.title;
+  applyBlockDataToSlideRoot(slide, b0);
   delete slide.sub_blocks;
   delete slide.multi_layout;
+  delete slide.split_ratio;
 
-  const extras = blocks.slice(1).map((b) => ({
-    id: uid("sl"),
-    kind: "data_sheet",
-    title: b.subtitle || "拆分数据页",
-    subtitle: "",
-    variant: b.variant || "tbl_three_line",
-    headers: JSON.parse(JSON.stringify(b.headers || [])),
-    rows: JSON.parse(JSON.stringify(b.rows || [])),
-    highlight_col: b.highlight_col ?? null,
-    summary_mode: b.summary_mode || "none",
-    target_value: b.target_value ?? null,
-    table_font_pt: b.table_font_pt ?? null,
-    table_align: b.table_align || "auto",
-    annot_dock: "bottom",
-    auto_avoid: true,
-    box_overrides: {},
-    extra_textboxes: [],
-  }));
+  const extras = blocks.slice(1).map((b) => {
+    const sl = {
+      id: uid("sl"),
+      kind: "data_sheet",
+      title: b.subtitle || "拆分数据页",
+      subtitle: "",
+      annot_dock: "bottom",
+      auto_avoid: true,
+      box_overrides: {},
+      extra_textboxes: [],
+    };
+    applyBlockDataToSlideRoot(sl, b);
+    return sl;
+  });
+
   slides.splice(curIdx + 1, 0, ...extras);
   state.activeSubBlockIdx = 0;
+  state.selDataCol = null;
+  state.selAtt = null;
   markDirty({ immediate: true });
   return extras.length + 1;
 }
@@ -170,7 +305,7 @@ export function openMergeDataSlidesModal({ onDone }) {
   }
 
   body.innerHTML = `
-    <div class="muted-xs" style="margin-bottom:8px">勾选 2~4 页数据页合并至一页多表对比（支持随时一键「拆回独立页」）：</div>
+    <div class="muted-xs" style="margin-bottom:8px">勾选 2~4 页数据页合并至一页多表对比（完整保留列宽/隐藏列/挂件/独立数据源，支持随时无损拆回独立页）：</div>
     <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto;margin-bottom:10px">
       ${candidates
         .map(
@@ -213,20 +348,15 @@ export function openMergeDataSlidesModal({ onDone }) {
       const subBlocks = [];
       picked.forEach((s) => {
         if (isMultiBlockSlide(s)) {
-          s.sub_blocks.forEach((b) => subBlocks.push(JSON.parse(JSON.stringify(b))));
-        } else {
-          subBlocks.push({
-            id: uid("blk"),
-            subtitle: s.title || "数据块",
-            variant: s.variant || "tbl_three_line",
-            headers: JSON.parse(JSON.stringify(s.headers || [])),
-            rows: JSON.parse(JSON.stringify(s.rows || [])),
-            highlight_col: s.highlight_col ?? null,
-            summary_mode: s.summary_mode || "none",
-            target_value: s.target_value ?? null,
-            table_font_pt: s.table_font_pt ?? null,
-            table_align: s.table_align || "auto",
+          s.sub_blocks.forEach((b) => {
+            const cp = cloneBlockDataFrom(b, b.subtitle || s.title || "数据块");
+            cp.id = uid("blk");
+            subBlocks.push(cp);
           });
+        } else {
+          const cp = cloneBlockDataFrom(s, s.title || "数据块");
+          cp.id = uid("blk");
+          subBlocks.push(cp);
         }
       });
       const finalBlocks = subBlocks.slice(0, 4);
@@ -234,28 +364,40 @@ export function openMergeDataSlidesModal({ onDone }) {
       if (finalBlocks.length === 3 && (lay === "split_h" || lay === "stack_v")) lay = "row_3";
       if (finalBlocks.length === 4) lay = "grid_4";
 
+      const hasInternalExpl = finalBlocks.some((b) => blockHasInternalExplanation(b));
       const merged = {
         id: uid("sl"),
         kind: "data_sheet",
         title: picked.map((x) => x.title).filter(Boolean).slice(0, 2).join(" & ") + " 对比",
         subtitle: `同页多表组合（共 ${finalBlocks.length} 个数据块）`,
         variant: finalBlocks[0].variant,
-        headers: finalBlocks[0].headers,
-        rows: finalBlocks[0].rows,
+        headers: _deepCopy(finalBlocks[0].headers),
+        rows: _deepCopy(finalBlocks[0].rows),
         sub_blocks: finalBlocks,
         multi_layout: lay,
-        annot_dock: "bottom",
+        annot_dock: hasInternalExpl ? "none" : "bottom",
+        _auto_hid_annot: hasInternalExpl,
         auto_avoid: true,
         box_overrides: {},
-        extra_textboxes: [
-          {
-            id: "data_annot",
-            x: 3.8, y: 76.2, w: 92.4, h: 16.5,
-            title: "核心对比结论：",
-            text: "点击编辑跨表对比洞察（不需要时可在格式条一键「去解读框」释放全屏空间）",
-            font_pt: 12.5, align: "left", valign: "top", style: "accent_bar",
-          },
-        ],
+        extra_textboxes: hasInternalExpl
+          ? []
+          : [
+              {
+                id: "data_annot",
+                role: "data_annot",
+                x: 3.8,
+                y: 76.2,
+                w: 92.4,
+                h: 16.5,
+                title: "核心对比结论：",
+                text: "点击编辑跨表对比洞察（支持自由拖拽 1:1 导出，或在格式条一键关闭释放全屏空间）",
+                font_pt: 12.5,
+                align: "left",
+                valign: "top",
+                style: "accent_bar",
+                user_moved: false,
+              },
+            ],
       };
 
       const slides = state.draft.slides;
@@ -265,6 +407,8 @@ export function openMergeDataSlidesModal({ onDone }) {
 
       state.activeSlideId = merged.id;
       state.activeSubBlockIdx = 0;
+      state.selDataCol = null;
+      state.selAtt = null;
       state.mode = "data";
       markDirty({ immediate: true });
       modal.hidden = true;
@@ -275,14 +419,22 @@ export function openMergeDataSlidesModal({ onDone }) {
   );
 }
 
-export function setDataAnnotDock(slide, dock) {
+export function setDataAnnotDock(slide, dock, { isAuto = false } = {}) {
   if (!slide) return;
   slide.annot_dock = dock;
   slide.extra_textboxes = Array.isArray(slide.extra_textboxes) ? slide.extra_textboxes : [];
-  const idx = slide.extra_textboxes.findIndex((tb) => tb && tb.id === "data_annot");
+  const idx = slide.extra_textboxes.findIndex((tb) => tb && (tb.id === "data_annot" || tb.role === "data_annot"));
+
+  if (!isAuto) {
+    slide._auto_hid_annot = false;
+    slide._annot_user_override = dock !== "none" && slideHasInternalExplanation(slide);
+  }
 
   if (dock === "none") {
-    if (idx >= 0) slide.extra_textboxes.splice(idx, 1);
+    if (idx >= 0) {
+      slide._stashed_annot = _deepCopy(slide.extra_textboxes[idx]);
+      slide.extra_textboxes.splice(idx, 1);
+    }
     if (slide.box_overrides?.main_block) delete slide.box_overrides.main_block;
     if (state.selBoxId === "etb:data_annot") state.selBoxId = null;
   } else {
@@ -293,24 +445,56 @@ export function setDataAnnotDock(slide, dock) {
           ? { x: 3.8, y: 18.2, w: 92.4, h: 15.2 }
           : { x: 3.8, y: 76.2, w: 92.4, h: 16.5 };
     if (idx >= 0) {
-      Object.assign(slide.extra_textboxes[idx], defCoords);
+      Object.assign(slide.extra_textboxes[idx], defCoords, { role: "data_annot", user_moved: false });
     } else {
-      slide.extra_textboxes.push(
-        Object.assign(
-          {
+      const base = slide._stashed_annot
+        ? _deepCopy(slide._stashed_annot)
+        : {
             id: "data_annot",
+            role: "data_annot",
             title: "核心数据解读：",
-            text: "点击直接编辑数据结论与跟进建议（支持局部改色与字号调节）",
+            text: "点击直接编辑数据结论与跟进建议（拖拽移动将严格按 1:1 坐标导出）",
             font_pt: 12.5,
             align: "left",
             valign: "top",
             style: "accent_bar",
-          },
-          defCoords
-        )
-      );
+          };
+      slide.extra_textboxes.push(Object.assign(base, defCoords, { id: "data_annot", role: "data_annot", user_moved: false }));
     }
     if (slide.box_overrides?.main_block) delete slide.box_overrides.main_block;
   }
   markDirty({ immediate: true });
+}
+
+/** Single Explanation Bar Policy:
+ *  Keep at most ONE explanation/conclusion panel per slide by default.
+ *  When a style (K3/C3/C4) or attachment (side/points) already provides an in-block explanation panel,
+ *  automatically hide the redundant bottom data_annot (stashing its text losslessly) and reclaim space;
+ *  restore it automatically if the user later removes all in-block explanation panels.
+ */
+export function syncSingleExplanationBar(slide, { silent = false } = {}) {
+  if (!slide || slide.kind !== "data_sheet") return "noop";
+  const hasInternal = slideHasInternalExplanation(slide);
+  const curDock = slide.annot_dock || "bottom";
+
+  if (hasInternal) {
+    if (curDock !== "none" && !slide._annot_user_override) {
+      slide._auto_hid_annot = true;
+      slide._prev_annot_dock = curDock;
+      setDataAnnotDock(slide, "none", { isAuto: true });
+      if (!silent) {
+        showToast("当前款式/挂件已自带数据说明栏，已自动收起底部解读框释放空间（顶栏可随时恢复）");
+      }
+      return "auto_hid";
+    }
+  } else {
+    slide._annot_user_override = false;
+    if (slide._auto_hid_annot && curDock === "none") {
+      const restoreDock = slide._prev_annot_dock && slide._prev_annot_dock !== "none" ? slide._prev_annot_dock : "bottom";
+      slide._auto_hid_annot = false;
+      setDataAnnotDock(slide, restoreDock, { isAuto: true });
+      return "auto_restored";
+    }
+  }
+  return "noop";
 }

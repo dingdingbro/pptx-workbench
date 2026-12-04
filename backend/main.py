@@ -28,6 +28,13 @@ def create_app(templates_dir: Optional[Path] = None) -> FastAPI:
     app.include_router(export_router)
     app.include_router(connectors_router)
 
+    @app.middleware("http")
+    async def _no_stale_static_cache(request, call_next):
+        resp = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     @app.get("/api/health")
     def health():
         return {"status": "ok", "app": "pptx-workbench"}

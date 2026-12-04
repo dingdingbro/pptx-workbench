@@ -1,4 +1,4 @@
-"""Backend data renderers: shared helpers, 16-style dispatcher & multi-block (stack_v/split_h/row_3/grid_4) composer."""
+"""Backend data renderers: shared helpers, 22-style dispatcher, Column View, Universal Attachments & Multi-Block Composer."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -10,20 +10,29 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Cm, Pt
 
+from backend.engine.data_renderers.attachments import (
+    compute_row_band_sync,
+    render_universal_attachments,
+)
+from backend.engine.data_renderers.col_view import (
+    OOXML_NUM_FORMATS,
+    ColViewResult,
+    apply_col_view,
+)
 from backend.engine.primitives import (
     add_rect,
     add_textbox,
     clean_placeholder_text,
     css_to_align,
-    est_w_cm,
     resolve_box_cm,
     set_run_font,
     to_num,
 )
-from backend.engine.theme import RenderTheme
+from backend.engine.theme import RenderTheme, hex_to_rgb
 
 _SUMMARY_COL_KW = ("合计", "总计", "均分", "平均", "总分", "汇总", "total", "sum", "avg", "average")
-_LOWER_BETTER_KW = ("逾期", "缺陷", "故障", "投诉", "异常", "返工", "报废", "流失", "延期", "积压", "未完成", "超时", "错误")
+_LOWER_BETTER_KW = ("逾期", "缺陷", "故障", "投诉", "异常", "返工", "报废", "流失", "延期", "积压", "未完成", "超时", "错误", "隐患", "重复", "扣分", "不合格")
+_ANNOT_DEFAULT_TITLES = {"核心数据解读：", "核心数据解读:", "核心数据解读", "核心对比结论：", "核心对比结论:", "数据解读与注释：", "数据解读与注释:"}
 
 
 def norm_grid(cfg: Dict[str, Any]) -> Tuple[List[str], List[List[str]]]:
@@ -52,11 +61,13 @@ def is_pct_col(h: str, rows: List[List[str]], ci: int) -> bool:
 
 def is_lower_better_col(h: str) -> bool:
     hs = str(h or "")
+    if any(k in hs for k in ("率", "得分", "总分", "均分", "合格", "完成", "达成", "闭环")):
+        return False
     return any(k in hs for k in _LOWER_BETTER_KW)
 
 
 def detect_key_col(headers: List[str], rows: List[List[str]], cfg: Dict[str, Any]) -> int:
-    """Smartly locate the primary metric column (explicit highlight_col > last rate/score > last numeric)."""
+    """Smartly locate the primary metric column (shared identical priority order with frontend data-profile.js)."""
     hc = cfg.get("highlight_col")
     if hc is not None and str(hc).strip() != "":
         try:
@@ -66,7 +77,7 @@ def detect_key_col(headers: List[str], rows: List[List[str]], cfg: Dict[str, Any
         except (TypeError, ValueError):
             pass
     for ci in range(len(headers) - 1, 0, -1):
-        if any(k in headers[ci] for k in ("率", "比", "得分", "总分", "均分", "达成", "完成", "分")):
+        if any(k in headers[ci] for k in ("率", "比", "得分", "总分", "均分", "达成", "完成", "分", "合计")):
             return ci
     for ci in range(len(headers) - 1, 0, -1):
         if any(to_num(r[ci]) is not None for r in rows if ci < len(r)):
@@ -79,6 +90,7 @@ def select_chart_value_cols(
     rows: List[List[str]],
     *,
     exclude_summary: bool = True,
+    allow_mixed_pct: bool = False,
     max_cols: int = 6,
 ) -> List[int]:
     """Select compatible numeric columns for charts: strips Total/Avg columns & avoids mixing counts with %."""
@@ -94,10 +106,11 @@ def select_chart_value_cols(
                 numeric_cols.append(ci)
     if not numeric_cols:
         return [1] if len(headers) > 1 else []
+    if allow_mixed_pct:
+        return numeric_cols[:max_cols]
 
     pct_cols = [ci for ci in numeric_cols if is_pct_col(headers[ci], rows, ci)]
     non_pct_cols = [ci for ci in numeric_cols if ci not in pct_cols]
-    # Avoid flattening large count bars with tiny percentage columns in the same axis
     if len(non_pct_cols) >= 2 and pct_cols:
         return non_pct_cols[:max_cols]
     if pct_cols and not non_pct_cols:
@@ -205,24 +218,44 @@ def distribute_table_geometry(
     total_h_cm: float,
     col_weights: List[float],
     header_ratio: float = 1.15,
+    *,
+    col_view: Optional[ColViewResult] = None,
+    nhdr_rows: int = 1,
 ) -> None:
-    """Proportionally distribute table column widths & row heights to fill rect_cm cleanly with zero bottom gap."""
-    wsum = sum(col_weights) or 1.0
-    for ci, wt in enumerate(col_weights):
+    """Proportionally distribute table column widths, per-column alignments & row heights."""
+    eff_weights = list(col_weights)
+    if col_view and col_view.widths and len(col_view.widths) >= len(table.columns):
+        eff_weights = list(col_view.widths[: len(table.columns)])
+
+    wsum = sum(eff_weights) or 1.0
+    for ci, wt in enumerate(eff_weights):
         if ci < len(table.columns):
             table.columns[ci].width = Cm(max(0.8, total_w_cm * (wt / wsum)))
+
+    if col_view and col_view.aligns:
+        for ci, al in enumerate(col_view.aligns[: len(table.columns)]):
+            if al is None:
+                continue
+            for ri in range(len(table.rows)):
+                for para in table.cell(ri, ci).text_frame.paragraphs:
+                    para.alignment = al
 
     nrows = len(table.rows)
     if nrows <= 0:
         return
-    if nrows == 1:
-        table.rows[0].height = Cm(max(0.7, total_h_cm))
+    if nrows <= nhdr_rows:
+        per = max(0.65, total_h_cm / nrows)
+        for ri in range(nrows):
+            table.rows[ri].height = Cm(per)
         return
-    units = header_ratio + (nrows - 1)
-    hdr_h = max(0.75, total_h_cm * (header_ratio / units))
-    body_h = max(0.62, (total_h_cm - hdr_h) / (nrows - 1))
-    table.rows[0].height = Cm(hdr_h)
-    for ri in range(1, nrows):
+    body_cnt = nrows - nhdr_rows
+    units = header_ratio * nhdr_rows + body_cnt
+    max_body_h = 1.58 if body_cnt <= 3 else (1.72 if body_cnt <= 6 else 1.45)
+    hdr_h = min(1.55, max(0.70, total_h_cm * (header_ratio / units)))
+    body_h = min(max_body_h, max(0.58, (total_h_cm - hdr_h * nhdr_rows) / body_cnt))
+    for ri in range(nhdr_rows):
+        table.rows[ri].height = Cm(hdr_h)
+    for ri in range(nhdr_rows, nrows):
         table.rows[ri].height = Cm(body_h)
 
 
@@ -297,9 +330,14 @@ def apply_chart_style(
     min_scale: Optional[float] = None,
     max_scale: Optional[float] = None,
     font_pt: float = 10.5,
+    series_colors: Optional[Dict[str, Any]] = None,
+    num_format: Optional[str] = None,
 ) -> None:
-    """Unified native PowerPoint chart styling: palette, tri-font XML, labels, <c:dTable> & gradients."""
+    """Unified native PowerPoint chart styling: palette, per-series WPS labels, series_colors, num_format & <c:dTable>."""
     fn = theme.font_name
+    ooxml_fmt = OOXML_NUM_FORMATS.get(str(num_format or "").strip())
+    custom_colors = series_colors if isinstance(series_colors, dict) else {}
+
     chart.has_legend = not show_data_table
     if chart.has_legend:
         chart.legend.position = XL_LEGEND_POSITION.TOP
@@ -318,6 +356,9 @@ def apply_chart_style(
         va.format.line.fill.background()
         va.tick_labels.font.name = fn
         va.tick_labels.font.size = Pt(max(8.5, font_pt - 0.5))
+        if ooxml_fmt:
+            va.tick_labels.number_format = ooxml_fmt
+            va.tick_labels.number_format_is_linked = False
         if min_scale is not None:
             va.minimum_scale = min_scale
         if max_scale is not None:
@@ -350,8 +391,15 @@ def apply_chart_style(
 
     palette = theme.chart_palette
     grad_pairs = theme.chart_grad_pairs
+    total_pts = 0
     for si, ser in enumerate(chart.series):
-        col = palette[si % len(palette)]
+        try:
+            total_pts += len(list(ser.values))
+        except Exception:
+            pass
+        custom_hx = str(custom_colors.get(ser.name) or "").strip().lstrip("#")
+        has_custom = len(custom_hx) == 6
+        col = hex_to_rgb(custom_hx) if has_custom else palette[si % len(palette)]
         if is_line:
             ser.format.line.color.rgb = col
             ser.format.line.width = Pt(2.25)
@@ -364,7 +412,7 @@ def apply_chart_style(
             except Exception:
                 pass
         else:
-            if use_gradient and grad_pairs:
+            if use_gradient and grad_pairs and not has_custom:
                 c1, c2 = grad_pairs[si % len(grad_pairs)]
                 apply_series_gradient(ser, c1, c2, angle_deg=0 if is_hbar else 270)
             else:
@@ -375,10 +423,30 @@ def apply_chart_style(
     plot = chart.plots[0]
     plot.has_data_labels = bool(show_data_labels)
     if show_data_labels:
+        # WPS ignores chart-level data_labels font size unless also written per-series!
+        lbl_pt = 8.0 if total_pts >= 20 else (8.5 if total_pts >= 12 else max(8.5, font_pt - 1.0))
         dl = plot.data_labels
         dl.font.name = fn
-        dl.font.size = Pt(max(8.5, font_pt - 1.0))
+        dl.font.size = Pt(lbl_pt)
         dl.font.color.rgb = theme.text
+        if ooxml_fmt:
+            try:
+                dl.number_format = ooxml_fmt
+                dl.number_format_is_linked = False
+            except Exception:
+                pass
+        for ser in plot.series:
+            try:
+                ser.has_data_labels = True
+                sdl = ser.data_labels
+                sdl.font.name = fn
+                sdl.font.size = Pt(lbl_pt)
+                sdl.font.color.rgb = theme.text
+                if ooxml_fmt:
+                    sdl.number_format = ooxml_fmt
+                    sdl.number_format_is_linked = False
+            except Exception:
+                pass
 
     plot_area = chart._chartSpace.find(".//" + qn("c:plotArea"))
     if plot_area is not None:
@@ -403,7 +471,6 @@ def apply_chart_style(
             else:
                 plot_area.append(dtable)
 
-    # Enforce tri-font XML inside chartSpace
     for el in chart._chartSpace.iter():
         if el.tag.endswith(("}latin", "}ea", "}cs")) and el.get("typeface"):
             el.set("typeface", fn)
@@ -411,7 +478,7 @@ def apply_chart_style(
 
 def _find_data_annot_tb(scfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     for tb in (scfg.get("extra_textboxes") or []):
-        if isinstance(tb, dict) and tb.get("role") == "data_annot":
+        if isinstance(tb, dict) and (tb.get("role") == "data_annot" or tb.get("id") == "data_annot"):
             return tb
     return None
 
@@ -419,28 +486,25 @@ def _find_data_annot_tb(scfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _is_annot_empty(tb: Optional[Dict[str, Any]]) -> bool:
     if not isinstance(tb, dict):
         return True
-    return not (clean_placeholder_text(tb.get("text_html")) or clean_placeholder_text(tb.get("text")))
+    has_body = bool(clean_placeholder_text(tb.get("text_html")) or clean_placeholder_text(tb.get("text")))
+    if has_body:
+        return False
+    ttl = clean_placeholder_text(tb.get("title_html")) or clean_placeholder_text(tb.get("title"))
+    return (not ttl) or (ttl.strip() in _ANNOT_DEFAULT_TITLES)
 
 
 def extract_sub_blocks(scfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Losslessly extract sub_blocks, merging slide-level defaults with full block-level properties."""
     sbs = scfg.get("sub_blocks")
     if isinstance(sbs, list) and sbs:
         out = []
+        slide_skip = {"sub_blocks", "multi_layout", "split_ratio", "extra_textboxes", "box_overrides"}
         for bi, b in enumerate(sbs):
             if not isinstance(b, dict):
                 continue
-            merged = dict(scfg)
-            for k in (
-                "id", "subtitle", "kind", "variant", "headers", "rows",
-                "highlight_col", "table_font_pt", "table_align",
-                "target_value", "summary_mode", "show_summary_row",
-                "show_data_labels", "show_data_table", "use_gradient",
-                "kpis", "points", "side_title", "summary_label",
-                "summary_value", "summary_desc", "extra_title", "extra_value", "extra_desc",
-                "x_axis_label", "y_axis_label",
-            ):
-                if k in b:
-                    merged[k] = b[k]
+            merged = {k: v for k, v in scfg.items() if k not in slide_skip}
+            for k, v in b.items():
+                merged[k] = v
             if bi > 0 and "note" not in b:
                 merged["note"] = ""
             out.append(merged)
@@ -455,7 +519,7 @@ def compute_data_regions(
     sw_cm: float = 33.8667,
     sh_cm: float = 19.05,
 ) -> Tuple[Tuple[float, float, float, float], Optional[Tuple[float, float, float, float]]]:
-    """Compute exact main_rect & annot_rect in cm; auto-expands main_rect when annotation is empty/hidden."""
+    """Compute exact main_rect & annot_rect in cm; respects user_moved 1:1 coordinates when dragged."""
     ovs = scfg.get("box_overrides") or {}
     main_ov = ovs.get("main_block")
     annot_tb = _find_data_annot_tb(scfg)
@@ -464,7 +528,7 @@ def compute_data_regions(
         dock = "bottom"
     annot_visible = (annot_tb is not None) and (not _is_annot_empty(annot_tb)) and dock != "none"
 
-    safe_top = max(3.40, body_top_cm)
+    safe_top = max(1.45, body_top_cm)
     safe_bot = sh_cm - 1.45  # ~17.60cm
 
     if not annot_visible:
@@ -472,7 +536,6 @@ def compute_data_regions(
         if isinstance(main_ov, dict) and any(main_ov.get(k) is not None for k in ("x", "y", "w", "h")):
             mx, my, mw, mh, _ = resolve_box_cm(main_ov, def_main, sw_cm, sh_cm)
             my = max(safe_top, my)
-            # If user removed/emptied annotation box, automatically stretch main_block to bottom
             if mh < 12.2 and my <= 4.6:
                 mh = max(mh, safe_bot - my)
             return (mx, my, mw, min(mh, safe_bot - my + 0.25)), None
@@ -493,13 +556,126 @@ def compute_data_regions(
         m_y = safe_top + a_h + 0.30
         def_main = (1.30, m_y, sw_cm - 2.60, max(5.0, safe_bot - m_y))
 
+    user_moved = bool(annot_tb.get("user_moved"))
+    if user_moved:
+        ax, ay, aw, ah, ok = resolve_box_cm(annot_tb, a_rect, sw_cm, sh_cm)
+        if ok:
+            a_rect = (ax, ay, aw, ah)
+
     if isinstance(main_ov, dict) and any(main_ov.get(k) is not None for k in ("x", "y", "w", "h")):
         mx, my, mw, mh, _ = resolve_box_cm(main_ov, def_main, sw_cm, sh_cm)
+        if user_moved:
+            return (mx, my, mw, mh), a_rect
         my = max(safe_top, my)
         if dock == "bottom" and (my + mh) > a_rect[1] - 0.18:
             mh = max(4.5, a_rect[1] - 0.24 - my)
         return (mx, my, mw, mh), a_rect
     return def_main, a_rect
+
+
+def _xfrm_cm(el) -> Optional[Tuple[float, float, float, float]]:
+    off = el.find(".//" + qn("a:off"))
+    ext = el.find(".//" + qn("a:ext"))
+    if off is None or ext is None:
+        return None
+    try:
+        return (
+            int(off.get("x")) / 360000.0,
+            int(off.get("y")) / 360000.0,
+            int(ext.get("cx")) / 360000.0,
+            int(ext.get("cy")) / 360000.0,
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _enforce_single_solid_anchor(slide, new_elems: List[Any], theme: RenderTheme) -> None:
+    """Decision #2 (Smart Single Anchor): keep at most 1 large solid brand card per slide; downgrade 2nd+ to tint_bg + top accent bar."""
+    if theme.mood == "charcoal_executive":
+        return
+    brand_hexes = {theme.primary_deep_hex.lstrip("#").upper(), theme.primary_main_hex.lstrip("#").upper()}
+    tint_hex = theme.tint_bg_hex.lstrip("#").upper()
+    deep_hex = theme.primary_deep_hex.lstrip("#").upper()
+    sub_hex = theme.subtext_hex.lstrip("#").upper()
+    pale_hex = theme.primary_pale_hex.lstrip("#").upper()
+    text_tags = {"rPr", "defRPr", "endParaRPr"}
+
+    solid_cards = []
+    for el in new_elems:
+        if el.tag != qn("p:sp"):
+            continue
+        sppr = el.find(qn("p:spPr"))
+        if sppr is None:
+            continue
+        sf = sppr.find(qn("a:solidFill"))
+        clr = sf.find(qn("a:srgbClr")) if sf is not None else None
+        if clr is None or str(clr.get("val") or "").upper() not in brand_hexes:
+            continue
+        box = _xfrm_cm(sppr)
+        if not box or box[2] < 2.5 or box[3] < 1.2:
+            continue
+        solid_cards.append((round(box[1], 2), round(box[0], 2), el, box))
+
+    if len(solid_cards) <= 1:
+        return
+
+    solid_cards.sort(key=lambda t: (t[0], t[1]))
+    for _, _, el, (x, y, w, h) in solid_cards[1:]:
+        clr = el.find(qn("p:spPr")).find(qn("a:solidFill")).find(qn("a:srgbClr"))
+        clr.set("val", tint_hex)
+        add_rect(slide, x, y, w, 0.10, fill=theme.primary_main, border=None, rounded=False)
+        for other in new_elems:
+            ob = _xfrm_cm(other)
+            if not ob:
+                continue
+            cx, cy = ob[0] + ob[2] / 2.0, ob[1] + ob[3] / 2.0
+            if other is not el and not (x <= cx <= x + w and y <= cy <= y + h):
+                continue
+            for r_clr in other.iter(qn("a:srgbClr")):
+                par = r_clr.getparent()
+                gp = par.getparent() if par is not None else None
+                if gp is None or gp.tag.split("}")[-1] not in text_tags:
+                    continue
+                cur_v = str(r_clr.get("val") or "").upper()
+                if cur_v == "FFFFFF":
+                    r_clr.set("val", deep_hex)
+                elif cur_v == pale_hex:
+                    r_clr.set("val", sub_hex)
+
+
+def _auto_stack_v_ratios(blocks: List[Dict[str, Any]]) -> List[float]:
+    if len(blocks) < 2:
+        return [0.5, 0.5]
+    from backend.engine.data_renderers.attachments import extract_att_flags
+
+    def _w(b: Dict[str, Any]) -> float:
+        r = max(2, min(10, len(b.get("rows") or []) or 3))
+        att = extract_att_flags(b)
+        txt = str(b.get("side_text") or "")
+        lines = min(4, max(1, len(txt.splitlines()))) if txt.strip() else 1
+        return r + 1.4 + (1.8 if att.get("kpi") else 0.0) + ((1.3 + (lines - 1) * 0.55) if (att.get("side") or att.get("points")) else 0.0)
+
+    w0, w1 = _w(blocks[0]), _w(blocks[1])
+    r0 = max(0.42, min(0.58, w0 / max(1.0, w0 + w1)))
+    return [r0, 1.0 - r0]
+
+
+def _resolve_split_ratios(cfg: Dict[str, Any], eff_lay: str, n: int) -> Optional[List[float]]:
+    sr = cfg.get("split_ratio")
+    if not isinstance(sr, dict) or str(sr.get("lay") or "") != eff_lay:
+        return None
+    raw = sr.get("r")
+    need = 3 if eff_lay == "row_3" else 2
+    if not isinstance(raw, list) or len(raw) != need:
+        return None
+    try:
+        vals = [max(0.15, float(x)) for x in raw]
+    except (TypeError, ValueError):
+        return None
+    tot = sum(vals)
+    if tot <= 0:
+        return None
+    return [v / tot for v in vals]
 
 
 def render_single_data_block(
@@ -508,8 +684,11 @@ def render_single_data_block(
     rect_cm: Tuple[float, float, float, float],
     *,
     theme: RenderTheme,
+    row_sync: Optional[Dict[str, Any]] = None,
 ) -> None:
     from backend.engine.data_renderers.charts import (
+        render_chart_pct_stack,
+        render_chart_small_multiples,
         render_ins_chart_points,
         render_ins_stacked_alert,
         render_mat_bar_combo,
@@ -518,6 +697,7 @@ def render_single_data_block(
     from backend.engine.data_renderers.kpi import (
         render_kpi_capsule_rank,
         render_kpi_cards,
+        render_kpi_delta_rank,
         render_kpi_hero_rank,
         render_kpi_rank_table,
     )
@@ -525,45 +705,75 @@ def render_single_data_block(
         render_prog_bars_card,
         render_prog_donut_split,
         render_prog_kanban,
+        render_prog_status_light,
         render_prog_target_bar,
+        render_prog_task_table,
     )
     from backend.engine.data_renderers.tables import (
         render_mat_heat_table,
         render_tbl_focus_col,
         render_tbl_inline_bars,
         render_tbl_three_line,
+        render_tbl_two_tier,
     )
 
-    v = str(cfg.get("variant") or "tbl_three_line").strip()
+    view_cfg, col_view = apply_col_view(cfg)
+    headers, rows = norm_grid(view_cfg)
+    key_col = detect_key_col(headers, rows, view_cfg)
+    is_pct = is_pct_col(headers[key_col], rows, key_col) if key_col < len(headers) else False
+    lower_b = is_lower_better_col(headers[key_col]) if key_col < len(headers) else False
+    scale_f = eff_data_scale(rect_cm[2], rect_cm[3])
+
+    inner_rect = render_universal_attachments(
+        slide,
+        view_cfg,
+        rect_cm,
+        theme=theme,
+        headers=headers,
+        rows=rows,
+        key_col=key_col,
+        is_pct=is_pct,
+        lower_better=lower_b,
+        scale_f=scale_f,
+        row_sync=row_sync,
+    )
+
+    v = str(view_cfg.get("variant") or "tbl_three_line").strip()
     dispatch = {
-        # T1 ~ T4
+        # T1 ~ T5
         "tbl_three_line": render_tbl_three_line,
         "tbl_focus_col": render_tbl_focus_col,
         "tbl_inline_bars": render_tbl_inline_bars,
-        "tbl_float_cards": render_tbl_inline_bars,  # V1.0 compat alias
+        "tbl_float_cards": render_tbl_inline_bars,
         "mat_heat_table": render_mat_heat_table,
-        # K1 ~ K4
+        "tbl_two_tier": render_tbl_two_tier,
+        # K1 ~ K5
         "kpi_cards": render_kpi_cards,
         "kpi_hero_rank": render_kpi_hero_rank,
         "kpi_rank_table": render_kpi_rank_table,
-        "kpi_split_bars": render_kpi_rank_table,  # V1.0 compat alias
+        "kpi_split_bars": render_kpi_rank_table,
         "kpi_capsule_rank": render_kpi_capsule_rank,
-        # P1 ~ P4
+        "kpi_delta_rank": render_kpi_delta_rank,
+        # P1 ~ P6
         "prog_bars_card": render_prog_bars_card,
         "prog_donut_split": render_prog_donut_split,
-        "prog_donut_timeline": render_prog_donut_split,  # V1.0 compat alias
+        "prog_donut_timeline": render_prog_donut_split,
         "prog_target_bar": render_prog_target_bar,
         "prog_kanban": render_prog_kanban,
-        # C1 ~ C4
+        "prog_task_table": render_prog_task_table,
+        "prog_status_light": render_prog_status_light,
+        # C1 ~ C6
         "mat_full_line": render_mat_full_line,
-        "mat_line_rank": render_mat_full_line,  # compat alias
+        "mat_line_rank": render_mat_full_line,
         "mat_bar_combo": render_mat_bar_combo,
         "ins_stacked_alert": render_ins_stacked_alert,
         "ins_chart_points": render_ins_chart_points,
-        "ins_quad_cards": render_ins_chart_points,  # compat alias
+        "ins_quad_cards": render_ins_chart_points,
+        "chart_pct_stack": render_chart_pct_stack,
+        "chart_small_multiples": render_chart_small_multiples,
     }
     fn = dispatch.get(v, render_tbl_three_line)
-    fn(slide, cfg, rect_cm=rect_cm, theme=theme)
+    fn(slide, view_cfg, rect_cm=inner_rect, theme=theme, col_view=col_view)
 
 
 def render_data_slide(
@@ -579,58 +789,140 @@ def render_data_slide(
     main_rect, annot_rect = compute_data_regions(cfg, body_top_cm, sw_cm=sw_cm, sh_cm=sh_cm)
     blocks = extract_sub_blocks(cfg)
 
+    before_refs = list(slide.shapes._spTree)
+    before_ids = {id(el) for el in before_refs}
+
     if len(blocks) <= 1:
         render_single_data_block(slide, blocks[0], main_rect, theme=theme)
+        new_elems = [el for el in slide.shapes._spTree if id(el) not in before_ids]
+        _enforce_single_solid_anchor(slide, new_elems, theme)
         return annot_rect
 
     rx0, ry0, rw0, rh0 = main_rect
     n = min(len(blocks), 4)
     default_lay = "stack_v" if n == 2 else ("row_3" if n == 3 else "grid_4")
-    multi_lay = str(cfg.get("multi_layout") or default_lay)
+    raw_lay = str(cfg.get("multi_layout") or default_lay)
+    if n == 2:
+        eff_lay = "split_h" if raw_lay == "split_h" else "stack_v"
+    elif n == 3:
+        eff_lay = "row_3" if raw_lay in ("row_3", "split_h") else "grid_4"
+    else:
+        eff_lay = "grid_4"
 
+    ratios = _resolve_split_ratios(cfg, eff_lay, n)
     sub_rects: List[Tuple[float, float, float, float]] = []
-    if n == 2 and multi_lay == "split_h":
+
+    if n == 2 and eff_lay == "split_h":
         gap = 0.56
-        cw = (rw0 - gap) / 2.0
-        sub_rects = [(rx0, ry0, cw, rh0), (rx0 + cw + gap, ry0, cw, rh0)]
+        avail = rw0 - gap
+        r = ratios or [0.5, 0.5]
+        w1 = avail * r[0]
+        sub_rects = [(rx0, ry0, w1, rh0), (rx0 + w1 + gap, ry0, avail - w1, rh0)]
     elif n == 2:
         gap = 0.44
-        ch = (rh0 - gap) / 2.0
-        sub_rects = [(rx0, ry0, rw0, ch), (rx0, ry0 + ch + gap, rw0, ch)]
-    elif n == 3 and multi_lay in ("row_3", "split_h"):
+        avail = rh0 - gap
+        r = ratios or _auto_stack_v_ratios(blocks)
+        h1 = avail * r[0]
+        sub_rects = [(rx0, ry0, rw0, h1), (rx0, ry0 + h1 + gap, rw0, avail - h1)]
+    elif n == 3 and eff_lay == "row_3":
         gap = 0.44
-        cw = (rw0 - gap * 2.0) / 3.0
-        sub_rects = [(rx0 + i * (cw + gap), ry0, cw, rh0) for i in range(3)]
+        avail = rw0 - gap * 2.0
+        r = ratios or [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
+        cur_x = rx0
+        for i in range(3):
+            cw = avail * r[i]
+            sub_rects.append((cur_x, ry0, cw, rh0))
+            cur_x += cw + gap
     else:
         gx, gy = 0.52, 0.42
-        cw = (rw0 - gx) / 2.0
+        avail_w = rw0 - gx
+        r = ratios or [0.5, 0.5]
         ch = (rh0 - gy) / 2.0
         for i in range(n):
-            sub_rects.append((rx0 + (i % 2) * (cw + gx), ry0 + (i // 2) * (ch + gy), cw, ch))
+            col = i % 2
+            cw = avail_w * r[col]
+            sx = rx0 if col == 0 else (rx0 + avail_w * r[0] + gx)
+            sub_rects.append((sx, ry0 + (i // 2) * (ch + gy), cw, ch))
 
+    slide_sub = clean_placeholder_text(cfg.get("subtitle"))
+    prepared: List[Dict[str, Any]] = []
     for bi, blk in enumerate(blocks[:n]):
         sx, sy, sw, sh = sub_rects[bi]
         sub_ttl = clean_placeholder_text(blk.get("subtitle"))
+        if sub_ttl and slide_sub and sub_ttl == slide_sub and len(sub_ttl) > 16:
+            ds_lbl = (blk.get("data_source") or {}).get("label") if isinstance(blk.get("data_source"), dict) else ""
+            sub_ttl = str(ds_lbl or f"数据块 {bi + 1}")
         if sub_ttl:
-            hdr_h = 0.62
-            add_rect(slide, sx, sy + 0.10, 0.10, 0.38, fill=theme.primary_main, border=None, rounded=False)
+            hdr_h = 0.66 if sw < 18.0 else 0.72
+            inner_rect = (sx, sy + hdr_h + 0.10, sw, max(2.2, sh - hdr_h - 0.10))
+        else:
+            hdr_h = 0.0
+            inner_rect = (sx, sy, sw, sh)
+        view_cfg, _ = apply_col_view(blk)
+        b_headers, b_rows = norm_grid(view_cfg)
+        b_key = detect_key_col(b_headers, b_rows, view_cfg)
+        b_pct = is_pct_col(b_headers[b_key], b_rows, b_key) if b_key < len(b_headers) else False
+        b_low = is_lower_better_col(b_headers[b_key]) if b_key < len(b_headers) else False
+        prepared.append(
+            {
+                "blk": blk,
+                "cfg": view_cfg,
+                "sub_ttl": sub_ttl,
+                "hdr_h": hdr_h,
+                "sub_rect": (sx, sy, sw, sh),
+                "rect_cm": inner_rect,
+                "headers": b_headers,
+                "rows": b_rows,
+                "key_col": b_key,
+                "is_pct": b_pct,
+                "lower_better": b_low,
+                "scale_f": eff_data_scale(inner_rect[2], inner_rect[3]),
+            }
+        )
+
+    row_groups: List[List[int]] = []
+    if eff_lay == "split_h" and n >= 2:
+        row_groups = [[0, 1]]
+    elif eff_lay == "row_3" and n >= 2:
+        row_groups = [list(range(min(3, n)))]
+    elif eff_lay == "grid_4" and n >= 2:
+        row_groups = [[0, 1], [2, 3]] if n >= 4 else [[0, 1]]
+
+    row_sync_by_idx: Dict[int, Dict[str, Any]] = {}
+    for grp in row_groups:
+        sync = compute_row_band_sync([prepared[idx] for idx in grp if idx < len(prepared)])
+        if sync:
+            for idx in grp:
+                row_sync_by_idx[idx] = sync
+
+    for bi, item in enumerate(prepared):
+        sx, sy, sw, sh = item["sub_rect"]
+        sub_ttl = item["sub_ttl"]
+        if sub_ttl:
+            hdr_h = item["hdr_h"]
+            add_rect(slide, sx, sy + 0.12, 0.10, 0.42, fill=theme.primary_main, border=None, rounded=False)
             add_textbox(
                 slide,
                 sx + 0.24,
-                sy,
+                sy + 0.02,
                 sw - 0.24,
                 hdr_h,
                 sub_ttl,
                 theme=theme,
-                size_pt=11.5,
+                size_pt=12.0 if sw < 18.0 else 13.5,
                 bold=True,
                 color=theme.black,
                 valign=MSO_ANCHOR.MIDDLE,
                 margin_cm=0.02,
             )
-            inner_rect = (sx, sy + hdr_h + 0.10, sw, max(2.2, sh - hdr_h - 0.10))
-        else:
-            inner_rect = (sx, sy, sw, sh)
-        render_single_data_block(slide, blk, inner_rect, theme=theme)
+        render_single_data_block(
+            slide,
+            item["blk"],
+            item["rect_cm"],
+            theme=theme,
+            row_sync=row_sync_by_idx.get(bi),
+        )
 
+    new_elems = [el for el in slide.shapes._spTree if id(el) not in before_ids]
+    _enforce_single_solid_anchor(slide, new_elems, theme)
     return annot_rect

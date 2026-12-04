@@ -24,6 +24,12 @@ export const state = {
   previewStyle: null,       // Temporary hover-preview style ID (zero draft mutation)
   galleryCat: "all",        // "all" | "table" | "kpi" | "progress" | "chart"
   activeSubBlockIdx: 0,
+  selDataCol: null,         // { blockIdx, rawCol } when a table column is selected
+  selAtt: null,             // { blockIdx, type: "kpi"|"side"|"points"|"alert" } when universal attachment selected
+  propsDrawerOpen: false,   // Overlay state on narrow screens (< 1280px)
+  l0StyleMenuOpen: false,   // L0 quick style dropdown open flag
+  unfitFoldOpen: false,     // Whether unfit styles accordion is expanded
+  editingCellFrozenMap: null, // Frozen rowMap during inline cell focus to prevent mid-typing sort jumps
   dataDrawerOpen: false,
   photoLinkage: true,       // [✓] 同行详解与照片统一联动
   sampleDatasets: null,
@@ -237,7 +243,7 @@ export function makeStarterDraft(templateId, title = "") {
       },
       createBlankDataSlide({
         title: "区域季度营收与达成率总览",
-        subtitle: "右侧画廊悬停 120ms 实时预演 16 套商务风格 · 点击表格单元格原地编辑",
+        subtitle: "右侧栏支持 22 套商务风格实时预演、非破坏列视图与 4 类挂件 · 点击单元格原地编辑",
         variant: "tbl_focus_col",
         summary_mode: "sum",
         headers: ["区域", "目标(万)", "实际(万)", "同比", "达成率"],

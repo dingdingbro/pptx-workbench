@@ -59,3 +59,41 @@
 }
 .rib-pick::after { content: "+"; font-size: 12px; font-weight: 800; color: var(--muted); pointer-events: none; }
 .rib-idle-txt { font-size: 11.5px; color: var(--muted); }
+
+/* L0 Quick Style Picker Dropdown inside Ribbon */
+.rib-dd-wrap { position: relative; display: inline-flex; }
+.rib-dd-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 65;
+  min-width: 220px;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 7px;
+  padding: 6px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rib-dd-hd {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 2px 6px 4px;
+}
+.rib-dd-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+}
+.rib-dd-item:hover { background: var(--bg); }
+.rib-dd-item.active { background: var(--theme-tint); color: var(--theme-deep); font-weight: 700; }
+.rib-dd-sep { height: 1px; background: var(--line-soft); margin: 3px 0; }

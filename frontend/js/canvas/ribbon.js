@@ -1,8 +1,11 @@
-/** LAYER 3: WPS-Style Fixed Docked Top Format Ribbon (zero canvas obstruction across all 3 cabins). */
+/** LAYER 3: Progressive Context-Sensitive WPS Format Ribbon (L0 Page Bar -> L1 Element/Column/Attachment Bar). */
 import { $, escapeHtml } from "../core/events.js";
 import { RICH_SWATCHES } from "../core/rich-text.js";
 import { activeSlide, findExtraTextbox, findFreeImage, state } from "../core/store.js";
-import { getActiveDataBlock } from "../slides/multi-block.js";
+import { ATT_LABELS, ATT_SIDE_POSITIONS } from "../slides/data-attachments.js";
+import { hasColView } from "../slides/data-col-view.js";
+import { DATA_STYLES, analyzeDataProfile, detectKeyCol, rankStylesForProfile } from "../slides/data-profile.js";
+import { getActiveDataBlock, getSlideBlocks, isMultiBlockSlide, resolveSplitLayout } from "../slides/multi-block.js";
 
 const STYLE_LABELS = {
   card: "白底细框",
@@ -23,15 +26,17 @@ function _currentBoxMeta(s, bid) {
     const blk = getActiveDataBlock(s);
     return {
       kind: "data_main",
-      label: "主数据区",
+      label: isMultiBlockSlide(s) ? `数据块 #${(Number(state.activeSubBlockIdx) || 0) + 1}` : "主数据区",
       font_pt: Number(blk?.table_font_pt) || 12,
       align: blk?.table_align || "auto",
       hasAnnot: (s.annot_dock || "bottom") !== "none",
+      frameless: Boolean(blk?.hide_frame),
     };
   }
   if (bid.startsWith("card_") && s.kind === "photo_report") {
     const idx = Number(bid.slice(5));
     const it = s.layout === "photo_before_after" ? s.items?.[0] : s.items?.[idx];
+    const ov = s.box_overrides?.[bid] || {};
     return {
       kind: "photo_card",
       label: s.layout === "photo_before_after" ? (idx === 0 ? "改善前照片" : "改善后照片") : `照片卡 ${idx + 1}`,
@@ -39,20 +44,22 @@ function _currentBoxMeta(s, bid) {
       item: it || {},
       fit: it?.photo_fit || s.photo_fit || "stretch",
       hideHeader: Boolean(it?.hide_card_header),
-      font_pt: Number(s.box_overrides?.[bid]?.font_pt || s.card_font_pt || 12),
+      frameless: Boolean(ov.frameless),
+      font_pt: Number(ov.font_pt || s.card_font_pt || 12),
     };
   }
   if (bid.startsWith("etb:")) {
     const tb = findExtraTextbox(s, bid.slice(4));
     if (!tb) return null;
+    const isAnnot = tb.id === "data_annot" || tb.role === "data_annot";
     return {
       kind: "etb",
-      label: tb.id === "data_annot" ? "核心解读框" : "自由文本框",
-      isDataAnnot: tb.id === "data_annot",
+      label: isAnnot ? "核心解读框" : "自由文本框",
+      isDataAnnot: isAnnot,
       font_pt: Number(tb.font_pt) || 13,
       align: tb.align || "left",
       valign: tb.valign || "top",
-      style: tb.style || "card",
+      style: tb.frameless ? "transparent" : tb.style || "card",
       obj: tb,
     };
   }
@@ -63,6 +70,7 @@ function _currentBoxMeta(s, bid) {
       kind: "fimg",
       label: "自由配图",
       fit: im.fit || "contain",
+      frameless: im.show_border === false || Boolean(im.frameless),
       obj: im,
     };
   }
@@ -80,7 +88,7 @@ function _currentBoxMeta(s, bid) {
   }
   const defPt =
     s.kind === "cover"
-      ? (state.templateSlots?.cover?.[bid]?.font_pt || (bid === "title" ? 44 : 18))
+      ? state.templateSlots?.cover?.[bid]?.font_pt || (bid === "title" ? 44 : 18)
       : bid === "title"
         ? 24
         : 13;
@@ -102,32 +110,258 @@ function _currentBoxMeta(s, bid) {
   };
 }
 
+function _renderDataL0PageRibbon(s) {
+  const blocks = getSlideBlocks(s);
+  const hasData = blocks.some((b) => Array.isArray(b.headers) && b.headers.length > 0);
+  if (!hasData) {
+    return `<span class="rib-badge is-idle">数据页</span>
+      <span class="rib-idle-txt">在下方画布选择 8×8 表格、直接 <b>Ctrl+V</b> 粘贴 Excel 数据，或一键载入示例数据集（自动匹配最佳商务风格）</span>`;
+  }
+
+  const blk = getActiveDataBlock(s);
+  const curStyle = DATA_STYLES.find((x) => x.id === (blk?.variant || "tbl_three_line")) || DATA_STYLES[0];
+  const isMulti = isMultiBlockSlide(s);
+  const curLay = isMulti ? resolveSplitLayout(s, blocks.length) : "single";
+  const dock = s.annot_dock || "bottom";
+
+  let ddMenu = "";
+  if (state.l0StyleMenuOpen) {
+    const prof = analyzeDataProfile(blk.headers || [], blk.rows || [], blk);
+    const { ranked } = rankStylesForProfile(prof);
+    const topItems = ranked
+      .map((id, i) => {
+        const st = DATA_STYLES.find((x) => x.id === id);
+        if (!st) return "";
+        return `<button type="button" class="rib-dd-item${st.id === curStyle.id ? " active" : ""}" data-rib-act="ds_pick_style" data-val="${st.id}">
+          <span class="gal-code">${st.code}</span>
+          <span>${escapeHtml(st.name)}</span>
+          ${i === 0 ? '<span class="gal-best-pill" style="margin-left:auto">★推荐</span>' : ""}
+        </button>`;
+      })
+      .join("");
+    ddMenu = `<div class="rib-dd-menu">
+      <div class="rib-dd-hd">基于当前数据智能推荐</div>
+      ${topItems}
+      <div class="rib-dd-sep"></div>
+      <button type="button" class="rib-dd-item" data-rib-act="ds_open_gallery">浏览全部 22 套风格 ▸</button>
+    </div>`;
+  }
+
+  return `
+    <span class="rib-dd-wrap">
+      <button type="button" class="rib-btn on" data-rib-act="ds_toggle_style_menu" title="快速切换推荐风格或展开右侧 22 套风格库">
+        样式：${curStyle.code} ${escapeHtml(curStyle.name)} ▾
+      </button>
+      ${ddMenu}
+    </span>
+    <span class="rib-sep"></span>
+    <span class="rib-grp">
+      <span class="muted-xs" style="padding:0 2px">排布</span>
+      ${[
+        ["single", "单表"],
+        ["split_h", "左右"],
+        ["stack_v", "上下"],
+        ["row_3", "三并排"],
+        ["grid_4", "四宫格"],
+      ]
+        .map(
+          ([k, l]) =>
+            `<button type="button" class="rib-btn${curLay === k ? " on" : ""}" data-rib-act="ds_set_layout" data-val="${k}">${l}</button>`
+        )
+        .join("")}
+      ${blocks.length < 4 ? `<button type="button" class="rib-btn" data-rib-act="ds_add_sub" title="同页新增一个并行数据块">+加表</button>` : ""}
+      ${isMulti ? `<button type="button" class="rib-btn" data-rib-act="ds_split_back" title="将多表无损拆回独立数据页">拆回独立页</button>` : ""}
+    </span>
+    <span class="rib-sep"></span>
+    <span class="rib-grp" title="${s._auto_hid_annot ? "当前款式/挂件已自带说明栏，已自动收起底部解读框；点击「底/右/顶」可手动恢复" : "控制整页通用数据解读框位置"}">
+      <span class="muted-xs" style="padding:0 2px">解读框${s._auto_hid_annot ? "(内置)" : ""}</span>
+      ${[
+        ["bottom", "底"],
+        ["right", "右"],
+        ["top", "顶"],
+        ["none", "无"],
+      ]
+        .map(
+          ([d, l]) =>
+            `<button type="button" class="rib-btn${dock === d ? " on" : ""}" data-rib-act="ds_annot_dock" data-val="${d}">${l}</button>`
+        )
+        .join("")}
+    </span>
+    <span class="rib-sep"></span>
+    <span class="rib-grp">
+      <button type="button" class="rib-btn${state.dataDrawerOpen ? " on" : ""}" data-rib-act="ds_drawer">✎ 改数浮层</button>
+      <button type="button" class="rib-btn" data-rib-act="ds_paste_excel" title="直接读取剪贴板粘贴 Excel / TSV 数据">贴Excel</button>
+      <button type="button" class="rib-btn" data-rib-act="ds_repull">↻ 数据源</button>
+    </span>`;
+}
+
+function _renderDataColRibbon(s) {
+  const isMulti = isMultiBlockSlide(s);
+  const bi = isMulti ? Math.max(0, Number(state.activeSubBlockIdx) || 0) : 0;
+  const sel = state.selDataCol;
+  const blk = getSlideBlocks(s)[sel.blockIdx ?? bi];
+  if (!blk || !Array.isArray(blk.headers) || blk.headers[sel.rawCol] === undefined) return null;
+
+  const ci = sel.rawCol;
+  const colName = blk.headers[ci] || `列 ${ci + 1}`;
+  const keyCol = detectKeyCol(blk.headers, blk.rows || [], blk);
+  const isFocus = ci >= 1 && ci === keyCol;
+  const curSort = blk.sort && Number(blk.sort.col) === ci ? blk.sort.dir : "none";
+  const curAlign = (blk.col_align && blk.col_align[String(ci)]) || "";
+  const numFmt = blk.num_format || "auto";
+  const hidCnt = (blk.hidden_cols || []).length;
+  const canHide = ci >= 1 && blk.headers.length - hidCnt > 2;
+
+  return `
+    <span class="rib-badge">⠿ 列：${escapeHtml(colName)}</span>
+    <span class="rib-sep"></span>
+    ${
+      ci >= 1
+        ? `<button type="button" class="rib-btn${isFocus ? " on" : ""}" data-rib-act="col_focus" title="将该列指定为核心高亮/排名计算列">★ 聚焦列</button>`
+        : ""
+    }
+    <span class="rib-grp">
+      <button type="button" class="rib-btn${curSort === "desc" ? " on" : ""}" data-rib-act="col_sort" data-val="desc" title="按此列降序排列（合计/均值行自动置底锁定）">降序 ↓</button>
+      <button type="button" class="rib-btn${curSort === "asc" ? " on" : ""}" data-rib-act="col_sort" data-val="asc" title="按此列升序排列（合计/均值行自动置底锁定）">升序 ↑</button>
+      ${curSort !== "none" ? `<button type="button" class="rib-btn" data-rib-act="col_sort" data-val="none">原序</button>` : ""}
+    </span>
+    ${canHide ? `<button type="button" class="rib-btn" data-rib-act="col_hide" title="仅在视图中隐藏此列，底层原始数据 100% 保留">隐藏此列</button>` : ""}
+    <span class="rib-sep"></span>
+    <span class="rib-grp">
+      ${[
+        ["", "自动"],
+        ["left", "左"],
+        ["center", "中"],
+        ["right", "右"],
+      ]
+        .map(
+          ([a, l]) =>
+            `<button type="button" class="rib-btn${curAlign === a ? " on" : ""}" data-rib-act="col_align" data-val="${a}">${l}</button>`
+        )
+        .join("")}
+    </span>
+    <span class="rib-sep"></span>
+    <span class="rib-grp">
+      ${[
+        ["auto", "原样"],
+        ["int", "整数"],
+        ["1dp", "1位"],
+        ["pct", "%"],
+      ]
+        .map(
+          ([f, l]) =>
+            `<button type="button" class="rib-btn${numFmt === f ? " on" : ""}" data-rib-act="col_numfmt" data-val="${f}">${l}</button>`
+        )
+        .join("")}
+    </span>
+    ${hasColView(blk) ? `<button type="button" class="rib-btn" data-rib-act="col_reset">重置列视图</button>` : ""}
+    <span class="sp"></span>
+    <button type="button" class="rib-btn" data-rib-act="col_clear_sel">返回整表</button>`;
+}
+
+function _renderDataAttRibbon(s) {
+  const sel = state.selAtt;
+  const blk = getSlideBlocks(s)[sel.blockIdx ?? 0];
+  if (!blk) return null;
+  const type = sel.type;
+  const att = blk.attachments || blk.att || {};
+  const canFlipSide = type === "side" || type === "points";
+  const canFlipAlert = type === "alert";
+
+  const curSidePos = att.side_pos || "auto";
+  return `
+    <span class="rib-badge">⠿ 挂件：${escapeHtml(ATT_LABELS[type] || type)}</span>
+    <span class="rib-sep"></span>
+    ${
+      canFlipSide
+        ? `<span class="rib-grp" title="自由选择说明栏停靠方向（自动模式按内容宽度智能避挤）">
+            <span class="muted-xs" style="padding:0 2px">位置</span>
+            ${ATT_SIDE_POSITIONS.map(
+              ([k, l]) =>
+                `<button type="button" class="rib-btn${curSidePos === k ? " on" : ""}" data-rib-act="att_set_side_pos" data-val="${k}">${l}</button>`
+            ).join("")}
+          </span>`
+        : ""
+    }
+    ${
+      canFlipAlert
+        ? `<button type="button" class="rib-btn" data-rib-act="att_flip">位置：${att.alert_pos === "top" ? "顶部" : "底部"} ⇅ 切换</button>`
+        : ""
+    }
+    <button type="button" class="rib-btn" data-rib-act="ds_open_gallery">编辑挂件文案 ▸</button>
+    <button type="button" class="rib-btn is-danger" data-rib-act="att_hide" title="快捷键 Delete 也可隐藏">隐藏此挂件</button>
+    <span class="sp"></span>
+    <button type="button" class="rib-btn" data-rib-act="att_clear_sel">返回整表</button>`;
+}
+
 export function renderWpsRibbon() {
   const bar = $("wpsRibbon");
   if (!bar) return;
   const s = activeSlide();
   const bid = state.selBoxId;
+
+  // Data Studio L1 Priority: Selected Universal Attachment or Selected Column
+  if (s?.kind === "data_sheet") {
+    if (state.selAtt) {
+      const html = _renderDataAttRibbon(s);
+      if (html) {
+        bar.classList.add("is-active");
+        bar.innerHTML = html;
+        return;
+      }
+    }
+    if (state.selDataCol) {
+      const html = _renderDataColRibbon(s);
+      if (html) {
+        bar.classList.add("is-active");
+        bar.innerHTML = html;
+        return;
+      }
+    }
+  }
+
   const meta = _currentBoxMeta(s, bid);
 
   if (!s || s.kind === "ending" || !meta) {
+    if (s?.kind === "data_sheet") {
+      bar.classList.remove("is-active");
+      bar.innerHTML = _renderDataL0PageRibbon(s);
+      return;
+    }
     bar.classList.remove("is-active");
     bar.innerHTML = `<span class="rib-badge is-idle">WPS 格式条</span>
       <span class="rib-idle-txt">${
         s?.kind === "ending"
           ? "封底页：100% 原样搬运母版末尾页，纯静态保护，无需编辑"
-          : s?.kind === "data_sheet"
-            ? "点击表格单元格原地改数，点击数据框边框/⠿使用字号/对齐/增删行列工具，或悬停右侧 16 套商务风格实时预演"
-            : s?.kind === "photo_report"
-              ? "点击照片卡调出圈画标注/纯图切换/适配工具，双击任意照片直接打开红框与箭头圈画标注器"
-              : "点击画布中任意文字或图片即可在此使用完整排版工具（加粗 / 斜体 / 下划线 / 荧光高亮 / 对齐 / 列表 / 缩放）"
+          : s?.kind === "photo_report"
+            ? "点击照片卡调出圈画标注/纯图/无外框工具，双击任意照片直接打开红框与箭头圈画标注器"
+            : "点击画布中任意文字或图片即可在此使用完整排版工具（加粗 / 斜体 / 下划线 / 荧光高亮 / 对齐 / 列表 / 缩放）"
       }</span>`;
     return;
   }
 
   bar.classList.add("is-active");
 
-  // 1. Data Main Block Ribbon
+  // 1. Data Main Block Ribbon (L1 Whole Block / Sub-Block)
   if (meta.kind === "data_main") {
+    const isMulti = isMultiBlockSlide(s);
+    const blocks = getSlideBlocks(s);
+    const actIdx = Math.max(0, Number(state.activeSubBlockIdx) || 0);
+    const multiSubOps = isMulti
+      ? `<span class="rib-sep"></span>
+         <span class="rib-grp">
+           ${blocks
+             .map(
+               (_, i) =>
+                 `<button type="button" class="rib-btn${i === actIdx ? " on" : ""}" data-rib-act="ds_sel_sub" data-val="${i}">#${i + 1}</button>`
+             )
+             .join("")}
+           <button type="button" class="rib-btn" data-rib-act="ds_sub_prev" title="前移当前子块">←</button>
+           <button type="button" class="rib-btn" data-rib-act="ds_sub_next" title="后移当前子块">→</button>
+           <button type="button" class="rib-btn is-danger" data-rib-act="ds_sub_del" title="移除当前子数据块">删此块</button>
+         </span>`
+      : "";
+
     bar.innerHTML = `
       <span class="rib-badge">⠿ ${escapeHtml(meta.label)}</span>
       <span class="rib-sep"></span>
@@ -158,9 +392,10 @@ export function renderWpsRibbon() {
         <button type="button" class="rib-btn" data-rib-act="ds_del_col">-列</button>
       </span>
       <span class="rib-sep"></span>
+      <button type="button" class="rib-btn${meta.frameless ? " on" : ""}" data-rib-act="ds_toggle_frame">无外框</button>
       <button type="button" class="rib-btn" data-rib-act="ds_drawer">✎ 改数浮层</button>
-      <button type="button" class="rib-btn" data-rib-act="ds_repull">↻ 重拉数据</button>
       <button type="button" class="rib-btn" data-rib-act="ds_toggle_annot">${meta.hasAnnot ? "去解读框" : "+ 加解读框"}</button>
+      ${multiSubOps}
       <button type="button" class="rib-btn" data-rib-act="reset_box">还原</button>`;
     return;
   }
@@ -183,6 +418,7 @@ export function renderWpsRibbon() {
       </span>
       <span class="rib-sep"></span>
       <button type="button" class="rib-btn${meta.hideHeader ? " on" : ""}" data-rib-act="ph_toggle_hdr" title="纯图模式：隐藏卡片顶部标题栏释放最大照片视野">${meta.hideHeader ? "显标题" : "隐标题(纯图)"}</button>
+      <button type="button" class="rib-btn${meta.frameless ? " on" : ""}" data-rib-act="ph_toggle_frame" title="去除单张卡片外框与浅底">无外框</button>
       <button type="button" class="rib-btn" data-rib-act="ph_add_detail">+ 下方加详解</button>
       <span class="rib-sep"></span>
       <span class="rib-grp">
@@ -194,7 +430,7 @@ export function renderWpsRibbon() {
     return;
   }
 
-  // 3. FreeCanvas Image Ribbon (with Canvas Photo Annotator!)
+  // 3. FreeCanvas Image Ribbon
   if (meta.kind === "fimg") {
     const curFit = meta.fit;
     bar.innerHTML = `
@@ -210,6 +446,8 @@ export function renderWpsRibbon() {
           )
           .join("")}
       </span>
+      <span class="rib-sep"></span>
+      <button type="button" class="rib-btn${meta.frameless ? " on" : ""}" data-rib-act="fimg_toggle_border" title="去除图片边框与阴影">无边框</button>
       <span class="sp"></span>
       <button type="button" class="rib-btn is-danger" data-rib-act="fimg_del">删除配图</button>`;
     return;
@@ -249,7 +487,7 @@ export function renderWpsRibbon() {
   const extraOps =
     meta.kind === "etb"
       ? `<span class="rib-sep"></span>
-         <button type="button" class="rib-btn" data-rib-act="etb_style" title="切换框体风格">${STYLE_LABELS[meta.style] || "白底细框"}</button>
+         <button type="button" class="rib-btn" data-rib-act="etb_style" title="切换框体风格（含无边框透明纯字）">${STYLE_LABELS[meta.style] || "白底细框"}</button>
          ${meta.isDataAnnot ? `<button type="button" class="rib-btn is-danger" data-rib-act="ds_toggle_annot">去解读框</button>` : `<button type="button" class="rib-btn" data-rib-act="etb_dup" title="复制文本框">复制</button><button type="button" class="rib-btn is-danger" data-rib-act="etb_del" title="删除文本框">删除</button>`}`
       : meta.kind === "toc"
         ? `<span class="rib-sep"></span>

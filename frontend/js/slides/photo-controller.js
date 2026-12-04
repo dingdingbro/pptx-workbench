@@ -88,6 +88,15 @@ export function handlePhotoRibbonAction(act, val, { renderAll }) {
     showToast(it.hide_card_header ? "已切换为纯图模式（隐藏卡片顶部标题）" : "已恢复卡片顶部标题");
     return true;
   }
+  if (act === "ph_toggle_frame") {
+    s.box_overrides = s.box_overrides || {};
+    const cur = s.box_overrides[bid] || {};
+    cur.frameless = !cur.frameless;
+    s.box_overrides[bid] = cur;
+    markDirty({ immediate: true });
+    renderAll();
+    return true;
+  }
   if (act === "ph_add_detail") {
     addCardAnchoredDetailBox(s, idx);
     renderAll();
@@ -275,9 +284,29 @@ export function bindPhotoStudioEvents({ renderAll }) {
   });
 
   edBar?.addEventListener("change", (e) => {
+    const s = activeSlide();
     if (e.target.id === "chkPhotoLinkage") {
       state.photoLinkage = Boolean(e.target.checked);
       showToast(state.photoLinkage ? "已启用同行详解与照片统一联动" : "已切换为独立自由拖拽模式");
+      return;
+    }
+    if (!s || s.kind !== "photo_report") return;
+    if (e.target.id === "chkPhHideSub") {
+      s.hide_subtitle = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderAll();
+    } else if (e.target.id === "chkPhHideTheme") {
+      s.hide_theme_box = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderAll();
+    } else if (e.target.id === "chkPhHideDeepPic") {
+      s.hide_deep_photo = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderAll();
+    } else if (e.target.id === "chkPhFrameless") {
+      s.hide_frame = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderAll();
     }
   });
 

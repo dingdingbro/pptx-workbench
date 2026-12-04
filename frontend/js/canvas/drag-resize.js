@@ -42,6 +42,11 @@ export function selectBoxWithoutRerender(boxId, editing = false) {
   if (!stage) return;
   state.selBoxId = boxId;
   state.editBoxId = editing ? boxId : null;
+  if (!boxId) {
+    stage.querySelectorAll(".is-col-sel").forEach((el) => el.classList.remove("is-col-sel"));
+    stage.querySelectorAll(".ds-col-pill.is-on").forEach((el) => el.classList.remove("is-on"));
+    stage.querySelectorAll("[data-att-sel]").forEach((el) => el.removeAttribute("data-att-sel"));
+  }
   stage.querySelectorAll(".ibox.is-sel, .ibox.is-editing").forEach((el) => {
     const match = el.dataset.boxId === boxId;
     el.classList.toggle("is-sel", match);
@@ -71,11 +76,20 @@ export function initDragResize(stage, { onCommit }) {
   stage.addEventListener("pointerdown", (e) => {
     const s = activeSlide();
     if (!s || s.kind === "ending") return;
-    if (e.target.closest(".toc-ghost, .ds-onboard, .ph-img-empty")) return;
+    if (
+      e.target.closest(
+        ".toc-ghost, .ds-onboard, .ph-img-empty, .ds-col-pill, .ds-col-resizer, .ds-split-handle, [data-att-type], [data-sub-ttl], [data-quick-sub-side], [data-open-sub-diff], [data-dismiss-sub-diff]"
+      )
+    ) {
+      return;
+    }
 
     const box = e.target.closest(".ibox");
     if (!box || !box.dataset.boxId) {
-      if (state.selBoxId || state.editBoxId) {
+      const hadSubSel = Boolean(state.selDataCol || state.selAtt);
+      state.selDataCol = null;
+      state.selAtt = null;
+      if (state.selBoxId || state.editBoxId || hadSubSel) {
         if (document.activeElement && stage.contains(document.activeElement)) {
           document.activeElement.blur();
         }
@@ -87,10 +101,18 @@ export function initDragResize(stage, { onCommit }) {
     const bid = box.dataset.boxId;
     const handle = e.target.closest(".ih");
     const grip = e.target.closest("[data-drag-grip]");
+    const dragEdge = e.target.closest(".drag-edge");
 
     // Strict 3-state decoupling: clicking inside rich text OR inline table cell -> native cursor & editing ONLY!
     if (!handle && !grip && e.target.closest("[data-rich-field], [data-ds-cell]")) {
       selectBoxWithoutRerender(bid, true);
+      return;
+    }
+
+    // Multi-block data slides: clicking inside a sub-block (table/chart/KPI/card) selects that sub-block
+    // instead of hijacking the pointer to drag the outer multi-table container! (Use border drag-edge or grip to move container.)
+    if (!handle && !grip && !dragEdge && box.classList.contains("is-data-main") && e.target.closest("[data-sub-idx]")) {
+      selectBoxWithoutRerender(bid, false);
       return;
     }
 
@@ -114,6 +136,8 @@ export function initDragResize(stage, { onCommit }) {
     drag = {
       bid,
       box,
+      pointerId: e.pointerId,
+      captured: false,
       mode: handle ? handle.dataset.ih : "move",
       px0: e.clientX,
       py0: e.clientY,
@@ -128,15 +152,31 @@ export function initDragResize(stage, { onCommit }) {
       lastAvoid: null,
       lastLink: null,
     };
-    box.classList.add("is-dragging");
-    try { box.setPointerCapture(e.pointerId); } catch (_) {}
+    if (handle || grip || dragEdge) {
+      box.classList.add("is-dragging");
+      try {
+        box.setPointerCapture(e.pointerId);
+        drag.captured = true;
+      } catch (_) {}
+    }
   });
 
   window.addEventListener("pointermove", (e) => {
     if (!drag) return;
     const dxPct = ((e.clientX - drag.px0) / drag.sw) * 100;
     const dyPct = ((e.clientY - drag.py0) / drag.sh) * 100;
-    if (Math.abs(dxPct) > 0.15 || Math.abs(dyPct) > 0.15) drag.moved = true;
+    if (Math.abs(dxPct) > 0.15 || Math.abs(dyPct) > 0.15) {
+      if (!drag.moved) {
+        drag.moved = true;
+        drag.box.classList.add("is-dragging");
+        if (!drag.captured) {
+          try {
+            drag.box.setPointerCapture(drag.pointerId);
+            drag.captured = true;
+          } catch (_) {}
+        }
+      }
+    }
 
     let nx = drag.x0;
     let ny = drag.y0;
@@ -213,6 +253,10 @@ export function initDragResize(stage, { onCommit }) {
       const s = activeSlide();
       if (s) {
         setBoxOverride(s, finished.bid, finished.cur);
+        if (finished.bid === "etb:data_annot") {
+          const tb = (s.extra_textboxes || []).find((t) => t && t.id === "data_annot");
+          if (tb) tb.user_moved = true;
+        }
         if (finished.lastAvoid) commitLiveDataAvoidance(s, finished.lastAvoid);
         if (finished.lastLink) commitLivePhotoLinkage(s, finished.lastLink);
         if (onCommit) onCommit();

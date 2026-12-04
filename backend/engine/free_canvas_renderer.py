@@ -24,7 +24,7 @@ def render_free_canvas_slide(
 ) -> None:
     """Render pure text/image summary, section divider, or free whiteboard slide (native editable)."""
     preset = str(cfg.get("free_preset") or "summary")
-    if preset == "section":
+    if preset == "section" and not bool(cfg.get("hide_section_accent")):
         # Clean theme-accented vertical anchor pillar + horizontal divider bar
         add_rect(slide, 2.30, 4.60, 0.24, 9.60, fill=theme.primary_main, border=None, rounded=False)
         add_rect(slide, 3.38, 8.35, 3.20, 0.14, fill=theme.primary_main, border=None, rounded=False)
@@ -48,7 +48,8 @@ def render_free_canvas_slide(
             if fit not in ("stretch", "contain", "cover"):
                 fit = "contain"
             img_b = resolve_photo_bytes(src, local_images)
-            if fit != "stretch":
+            frameless = (im.get("show_border") is False) or bool(im.get("frameless"))
+            if fit != "stretch" and not frameless:
                 add_rect(slide, x, y, w, h, fill=theme.white, border=theme.line_light, border_pt=0.6, rounded=False)
             add_fitted_picture_bytes(slide, img_b, x, y, w, h, theme=theme, mode=fit)
 

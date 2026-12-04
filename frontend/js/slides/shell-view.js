@@ -101,20 +101,29 @@ export function renderCoverStageHtml(s, { scalePx, isPresent }) {
     : "";
   const tSpc = Math.round(Number(tDef.letter_spacing_pt || 0) * scalePx * 10) / 10;
 
-  return [
+  const boxes = [
     buildInteractiveBoxHtml({
       id: "title", label: "封面主标题", rect: rTitle, isPresent,
       innerHtml: `<div class="rich-ed" data-rich-field="title_html" data-base-pt="${rTitle.font_pt || 44}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="点击输入汇报主标题" style="font-size:${Math.max(14, Math.round((rTitle.font_pt || 44) * scalePx))}px;font-weight:${tDef.bold !== false ? 700 : 400};letter-spacing:${tSpc}px;text-align:${rTitle.align};color:${tDef.color || "#18181B"}">${renderRichForStage(s.title_html, s.title || "", scalePx)}</div>`,
     }),
-    buildInteractiveBoxHtml({
-      id: "presenter", label: "汇报人", rect: rPres, isPresent,
-      innerHtml: `<div class="rich-ed" data-rich-field="presenter_html" data-base-pt="${rPres.font_pt || 18}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="汇报人：团队名称" style="font-size:${Math.max(10, Math.round((rPres.font_pt || 18) * scalePx))}px;font-weight:${pDef.bold ? 700 : 400};text-align:${rPres.align};color:${pDef.color || "#52525B"}">${renderRichForStage(s.presenter_html, presVal, scalePx)}</div>`,
-    }),
-    buildInteractiveBoxHtml({
-      id: "date", label: "日期", rect: rDate, isPresent,
-      innerHtml: `<div class="rich-ed" data-rich-field="date_html" data-base-pt="${rDate.font_pt || 18}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="日期：2026-01-01" style="font-size:${Math.max(10, Math.round((rDate.font_pt || 18) * scalePx))}px;font-weight:${dDef.bold ? 700 : 400};text-align:${rDate.align};color:${dDef.color || "#52525B"}">${renderRichForStage(s.date_html, dateVal, scalePx)}</div>`,
-    }),
-  ].join("");
+  ];
+  if (!s.hide_presenter) {
+    boxes.push(
+      buildInteractiveBoxHtml({
+        id: "presenter", label: "汇报人", rect: rPres, isPresent,
+        innerHtml: `<div class="rich-ed" data-rich-field="presenter_html" data-base-pt="${rPres.font_pt || 18}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="汇报人：团队名称" style="font-size:${Math.max(10, Math.round((rPres.font_pt || 18) * scalePx))}px;font-weight:${pDef.bold ? 700 : 400};text-align:${rPres.align};color:${pDef.color || "#52525B"}">${renderRichForStage(s.presenter_html, presVal, scalePx)}</div>`,
+      })
+    );
+  }
+  if (!s.hide_date) {
+    boxes.push(
+      buildInteractiveBoxHtml({
+        id: "date", label: "日期", rect: rDate, isPresent,
+        innerHtml: `<div class="rich-ed" data-rich-field="date_html" data-base-pt="${rDate.font_pt || 18}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="日期：2026-01-01" style="font-size:${Math.max(10, Math.round((rDate.font_pt || 18) * scalePx))}px;font-weight:${dDef.bold ? 700 : 400};text-align:${rDate.align};color:${dDef.color || "#52525B"}">${renderRichForStage(s.date_html, dateVal, scalePx)}</div>`,
+      })
+    );
+  }
+  return boxes.join("");
 }
 
 export function renderTocStageHtml(s, { stageW, stageH, scalePx, isPresent }) {
@@ -168,7 +177,9 @@ export function renderShellControlsHtml(s) {
   if (s.kind === "cover") {
     return `<div class="ed-row">
       <span class="ed-lbl">封面直接编辑</span>
-      <span class="ed-hint">单击标题 / 汇报人 / 日期原地输入，未修改字体时 100% 保留母版原样式；支持上方 WPS 格式条划词改色与加粗。</span>
+      <label class="chk-mini"><input type="checkbox" id="chkCoverPresenter"${!s.hide_presenter ? " checked" : ""} /><span>显示汇报人</span></label>
+      <label class="chk-mini"><input type="checkbox" id="chkCoverDate"${!s.hide_date ? " checked" : ""} /><span>显示日期</span></label>
+      <span class="ed-hint">单击标题 / 汇报人 / 日期原地输入，未修改字体时 100% 保留母版原样式。</span>
       <span class="sp"></span>
       <button type="button" class="btn btn-xs" id="btnResetSlideOvs">还原母版原位与字号</button>
     </div>`;

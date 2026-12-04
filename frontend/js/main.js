@@ -216,6 +216,7 @@ function renderModeTabsAndDrawer() {
   if (ws) ws.classList.toggle("is-wide", !showRight);
   if (rd) {
     rd.hidden = !showRight;
+    rd.classList.toggle("is-drawer-open", Boolean(showRight && state.propsDrawerOpen));
     if (showRight) {
       rd.innerHTML = s.kind === "data_sheet" ? renderDataGalleryHtml(s) : renderPhotoDrawerHtml(s);
     }
@@ -316,12 +317,14 @@ function getActiveRichEditor() {
 
 function handleRibbonCommand(act, val) {
   const s = activeSlide();
-  const bid = state.selBoxId;
-  if (!s || !bid) return;
+  if (!s) return;
 
-  // Delegate Data Studio & Photo Studio contextual ribbon actions first
+  // Delegate Data Studio & Photo Studio contextual ribbon actions first (supports L0/L1 when selBoxId is null)
   if (handleDataRibbonAction(act, val, { renderAll })) return;
   if (handlePhotoRibbonAction(act, val, { renderAll })) return;
+
+  const bid = state.selBoxId;
+  if (!bid) return;
 
   const stage = $("stage");
   const scalePx = Math.max(0.45, (stage?.clientWidth || 860) / 960);
@@ -329,6 +332,16 @@ function handleRibbonCommand(act, val) {
   if (act === "fimg_fit" && bid.startsWith("fimg:")) {
     const im = findFreeImage(s, bid.slice(5));
     if (im) { im.fit = val; markDirty({ immediate: true }); renderStagePreview(); }
+    return;
+  }
+  if (act === "fimg_toggle_border" && bid.startsWith("fimg:")) {
+    const im = findFreeImage(s, bid.slice(5));
+    if (im) {
+      im.show_border = im.show_border === false ? true : false;
+      im.frameless = im.show_border === false;
+      markDirty({ immediate: true });
+      renderAll();
+    }
     return;
   }
   if (act === "fimg_del" && bid.startsWith("fimg:")) {
@@ -482,6 +495,10 @@ function bindEvents() {
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".pop-wrap")) closeAllPopovers();
+    if (state.l0StyleMenuOpen && !e.target.closest(".rib-dd-wrap")) {
+      state.l0StyleMenuOpen = false;
+      renderWpsRibbon();
+    }
   });
 
   // Layer 1 controls
@@ -830,6 +847,9 @@ function bindEvents() {
     const targetMode = tab.dataset.mode;
     state.mode = targetMode;
     state.selBoxId = null;
+    state.selDataCol = null;
+    state.selAtt = null;
+    state.l0StyleMenuOpen = false;
     state.previewStyle = null;
     const cur = activeSlide();
     if (!cur || slideMode(cur) !== targetMode) {
@@ -854,6 +874,9 @@ function bindEvents() {
       state.activeSlideId = sid;
       state.selBoxId = null;
       state.editBoxId = null;
+      state.selDataCol = null;
+      state.selAtt = null;
+      state.l0StyleMenuOpen = false;
       state.previewStyle = null;
       state.activeSubBlockIdx = 0;
       const sl = activeSlide();
@@ -1140,8 +1163,21 @@ function bindEvents() {
 
   $("editorBar")?.addEventListener("change", (e) => {
     const s = activeSlide();
-    if (e.target.id === "chkHideHeader" && s?.kind === "free_canvas") {
+    if (!s) return;
+    if (e.target.id === "chkHideHeader" && s.kind === "free_canvas") {
       s.hide_header = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderStagePreview();
+    } else if (e.target.id === "chkHideSecAccent" && s.kind === "free_canvas") {
+      s.hide_section_accent = Boolean(e.target.checked);
+      markDirty({ immediate: true });
+      renderStagePreview();
+    } else if (e.target.id === "chkCoverPresenter" && s.kind === "cover") {
+      s.hide_presenter = !e.target.checked;
+      markDirty({ immediate: true });
+      renderStagePreview();
+    } else if (e.target.id === "chkCoverDate" && s.kind === "cover") {
+      s.hide_date = !e.target.checked;
       markDirty({ immediate: true });
       renderStagePreview();
     }
@@ -1183,8 +1219,16 @@ function bindEvents() {
       handleRibbonCommand(map[e.key.toLowerCase()]);
       return;
     }
-    if (e.key === "Escape" && (state.selBoxId || state.editBoxId)) {
+    if (!inInput && !inRich && (e.key === "Delete" || e.key === "Backspace") && state.selAtt) {
+      e.preventDefault();
+      handleDataRibbonAction("att_hide", null, { renderAll });
+      return;
+    }
+    if (e.key === "Escape" && (state.selBoxId || state.editBoxId || state.selDataCol || state.selAtt || state.l0StyleMenuOpen)) {
       if (document.activeElement) document.activeElement.blur();
+      state.selDataCol = null;
+      state.selAtt = null;
+      state.l0StyleMenuOpen = false;
       selectBoxWithoutRerender(null, false);
       return;
     }
@@ -1205,6 +1249,10 @@ function bindEvents() {
       dom.style.left = x + "%";
       dom.style.top = y + "%";
       setBoxOverride(s, state.selBoxId, { x, y });
+      if (state.selBoxId === "etb:data_annot") {
+        const tb = findExtraTextbox(s, "data_annot");
+        if (tb) tb.user_moved = true;
+      }
       updateStageHud();
     }
   });

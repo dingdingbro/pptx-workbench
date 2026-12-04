@@ -149,7 +149,7 @@ button { cursor: pointer; background: none; border: 0; }
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr) 316px;
+  grid-template-columns: 236px minmax(0, 1fr) 326px;
   gap: 12px;
   padding: 12px 18px 20px;
   align-items: start;
@@ -162,6 +162,53 @@ button { cursor: pointer; background: none; border: 0; }
   border-radius: 7px;
   display: flex; flex-direction: column;
   overflow: hidden;
+}
+.right-drawer {
+  max-height: calc(100vh - 122px);
+  position: sticky;
+  top: 62px;
+}
+.gal-drawer-close {
+  display: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.gal-drawer-close:hover { background: var(--panel); color: var(--ink); }
+
+@media (min-width: 1281px) {
+  #btnOpenRightProps { display: none; }
+}
+
+/* Narrow screen (< 1280px): Right drawer converts to slide-over overlay so it NEVER drops below the 16:9 canvas */
+@media (max-width: 1280px) {
+  .workspace {
+    grid-template-columns: 212px minmax(0, 1fr);
+  }
+  .right-drawer {
+    position: fixed;
+    top: 52px;
+    right: 0;
+    bottom: 0;
+    width: 332px;
+    max-height: none;
+    border-radius: 8px 0 0 8px;
+    border-right: 0;
+    z-index: 70;
+    box-shadow: -14px 0 36px rgba(15, 23, 42, 0.2);
+    transform: translateX(104%);
+    transition: transform 0.18s cubic-bezier(.22, 1, .36, 1);
+  }
+  .right-drawer.is-drawer-open {
+    transform: translateX(0);
+  }
+  .gal-drawer-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
 }
 .pane-head {
   display: flex; align-items: center; justify-content: space-between;

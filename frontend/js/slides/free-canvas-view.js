@@ -34,7 +34,8 @@ export function renderExtraTextboxesHtml(s, { scalePx, isPresent }) {
         valign: valn,
       };
       const typo = resolveBoxTypo(state.draft, s, bid, tb.role === "data_annot" ? "annot" : "etb_body", tb);
-      const indEm = fpt >= 24 || sty === "transparent" ? 0 : typo.indent_em;
+      const effSty = tb.frameless ? "transparent" : sty;
+      const indEm = fpt >= 24 || effSty === "transparent" || aln === "center" || aln === "right" ? 0 : typo.indent_em;
       const tHtml = renderRichForStage(tb.title_html, tb.title || "", scalePx);
       const bHtml = renderRichForStage(tb.text_html, tb.text || "", scalePx);
       const showTitle = Boolean(tb.title || tb.title_html);
@@ -46,7 +47,7 @@ export function renderExtraTextboxesHtml(s, { scalePx, isPresent }) {
         label: lbl,
         rect,
         isPresent,
-        innerHtml: `<div class="etb-card is-style-${escapeHtml(sty)}" style="text-align:${aln};justify-content:${jc}">
+        innerHtml: `<div class="etb-card is-style-${escapeHtml(effSty)}" style="text-align:${aln};justify-content:${jc}">
           ${
             showTitle
               ? `<div class="etb-title rich-ed" data-rich-field="etb:${escapeHtml(tb.id)}:title_html" data-base-pt="${Math.min(64, fpt + 0.5)}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="可选小标题" style="font-size:${tPx}px">${tHtml}</div>`
@@ -72,12 +73,13 @@ export function renderFreeImagesHtml(s, { isPresent }) {
         w: Number(im.w) ?? 42,
         h: Number(im.h) ?? 62,
       };
+      const frameless = im.show_border === false || Boolean(im.frameless);
       return buildInteractiveBoxHtml({
         id: bid,
         label: `自由配图 ${idx + 1}`,
         rect,
         isPresent,
-        innerHtml: `<div class="fimg-frame is-fit-${escapeHtml(fit)}">${
+        innerHtml: `<div class="fimg-frame is-fit-${escapeHtml(fit)}${frameless ? " is-frameless" : ""}"${frameless ? ' style="background:transparent;border:none"' : ""}>${
           src ? `<img src="${src}" alt="" />` : '<span class="muted-xs">图片未找到</span>'
         }</div>`,
       });
@@ -86,24 +88,31 @@ export function renderFreeImagesHtml(s, { isPresent }) {
 }
 
 export function renderContentHeaderBoxesHtml(s, { scalePx, isPresent }) {
-  if (s.hide_header) return "";
+  if (s.hide_header || (s.hide_title && s.hide_subtitle)) return "";
   const rTitle = getBoxRect(s, "title", { x: 3.8, y: 1.8, w: 80.0, h: 8.6, font_pt: 24, align: "left", valign: "middle" });
-  const rSub = getBoxRect(s, "subtitle", { x: 3.8, y: 12.2, w: 91.0, h: 4.8, font_pt: 14.5, align: "left", valign: "middle" });
-
-  return [
-    buildInteractiveBoxHtml({
-      id: "title", label: "页面大标题", rect: rTitle, isPresent,
-      innerHtml: `<div class="rich-ed" data-rich-field="title_html" data-base-pt="${rTitle.font_pt || 24}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="点击直接输入页面大标题（支持多行换行）" style="font-size:${Math.max(13, Math.round((rTitle.font_pt || 24) * scalePx))}px;font-weight:800;color:#18181B;text-align:${rTitle.align}">${renderRichForStage(s.title_html, s.title || "", scalePx)}</div>`,
-    }),
-    buildInteractiveBoxHtml({
-      id: "subtitle", label: "二级标题", rect: rSub, isPresent,
-      innerHtml: `<div class="rich-ed" data-rich-field="subtitle_html" data-base-pt="${rSub.font_pt || 14.5}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="点击输入二级小标题（留空则导出隐藏）" style="font-size:${Math.max(10, Math.round((rSub.font_pt || 14.5) * scalePx))}px;font-weight:700;color:var(--theme-primary);text-align:${rSub.align}">${renderRichForStage(s.subtitle_html, s.subtitle || "", scalePx)}</div>`,
-    }),
-  ].join("");
+  const rSub = getBoxRect(s, "subtitle", { x: 3.8, y: s.hide_title ? 6.8 : 12.2, w: 91.0, h: 4.8, font_pt: 14.5, align: "left", valign: "middle" });
+  const boxes = [];
+  if (!s.hide_title) {
+    boxes.push(
+      buildInteractiveBoxHtml({
+        id: "title", label: "页面大标题", rect: rTitle, isPresent,
+        innerHtml: `<div class="rich-ed" data-rich-field="title_html" data-base-pt="${rTitle.font_pt || 24}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="点击直接输入页面大标题（支持多行换行）" style="font-size:${Math.max(13, Math.round((rTitle.font_pt || 24) * scalePx))}px;font-weight:800;color:#18181B;text-align:${rTitle.align}">${renderRichForStage(s.title_html, s.title || "", scalePx)}</div>`,
+      })
+    );
+  }
+  if (!s.hide_subtitle) {
+    boxes.push(
+      buildInteractiveBoxHtml({
+        id: "subtitle", label: "二级标题", rect: rSub, isPresent,
+        innerHtml: `<div class="rich-ed" data-rich-field="subtitle_html" data-base-pt="${rSub.font_pt || 14.5}" ${isPresent ? "" : 'contenteditable="true"'} data-placeholder="点击输入二级小标题（留空则导出隐藏）" style="font-size:${Math.max(10, Math.round((rSub.font_pt || 14.5) * scalePx))}px;font-weight:700;color:var(--theme-primary);text-align:${rSub.align}">${renderRichForStage(s.subtitle_html, s.subtitle || "", scalePx)}</div>`,
+      })
+    );
+  }
+  return boxes.join("");
 }
 
 export function renderFreeCanvasStageHtml(s, opts) {
-  const deco = s.free_preset === "section" ? '<div class="sec-pillar"></div><div class="sec-rule"></div>' : "";
+  const deco = s.free_preset === "section" && !s.hide_section_accent ? '<div class="sec-pillar"></div><div class="sec-rule"></div>' : "";
   return (
     deco +
     renderContentHeaderBoxesHtml(s, opts) +
@@ -176,6 +185,7 @@ export function renderFreeCanvasControlsHtml(s) {
     <span class="sp"></span>
     <button type="button" class="btn btn-xs btn-pri" id="btnAddFreeTb">+ 插入文本框 (最高 64pt)</button>
     <button type="button" class="btn btn-xs" id="btnAddFreeImg">+ 插入本地配图</button>
+    ${preset === "section" ? `<label class="chk-mini"><input type="checkbox" id="chkHideSecAccent"${s.hide_section_accent ? " checked" : ""} /><span>隐装饰条</span></label>` : ""}
     <label class="chk-mini" title="章节过渡页常隐藏正文页眉大标题">
       <input type="checkbox" id="chkHideHeader"${s.hide_header ? " checked" : ""} />
       <span>隐藏顶部标题栏</span>
