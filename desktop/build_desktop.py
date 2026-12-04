@@ -47,9 +47,15 @@ def build() -> int:
         "--hidden-import",
         "multipart",
         "--hidden-import",
+        "python_multipart",
+        "--hidden-import",
         "pptx",
         "--hidden-import",
         "lxml._elementpath",
+        "--hidden-import",
+        "scripts.generate_default_templates",
+        "--hidden-import",
+        "webview",
         str(ROOT / "desktop" / "app.py"),
     ]
 

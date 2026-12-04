@@ -12,6 +12,13 @@ from PIL import Image
 from backend.main import create_app
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Ensure parent directory of configured --basetemp exists on fresh checkouts."""
+    basetemp = getattr(config.option, "basetemp", None)
+    if basetemp:
+        Path(basetemp).parent.mkdir(parents=True, exist_ok=True)
+
+
 @pytest.fixture(scope="session")
 def test_templates_dir(tmp_path_factory) -> Path:
     return tmp_path_factory.mktemp("pptx_workbench_templates")
